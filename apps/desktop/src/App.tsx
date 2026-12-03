@@ -1,14 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import {
   LanguagePreferencesSchema,
+  SidebarLayoutSchema,
   type EngineHealth,
   type LanguagePreferences,
   type SidecarStatus,
+  type SidebarLayout,
 } from '@myagent/shared';
 import { setUiLanguage } from './i18n';
+import {
+  createDefaultSidebarLayout,
+  navRegistry,
+  toggleTabVisibility,
+  type NavTabDefinition,
+} from './navigation/NavRegistry';
+import { Sidebar } from './components/layout/Sidebar';
+import { WorkspacePlaceholder } from './components/layout/WorkspacePlaceholder';
 import { LanguageSettingsCard } from './components/settings/LanguageSettingsCard';
+import { SidebarPreferencesCard } from './components/settings/SidebarPreferencesCard';
 
 interface BootstrapInfo {
   dataDir: string;
@@ -31,12 +42,23 @@ function isTauriRuntime(): boolean {
 }
 
 export function App() {
-  const { t } = useTranslation(['common', 'errors']);
+  const { t } = useTranslation(['common', 'errors', 'nav']);
   const [info, setInfo] = useState<BootstrapInfo | null>(null);
   const [health, setHealth] = useState<EngineHealth | null>(null);
   const [preferences, setPreferences] = useState<LanguagePreferences>(DEFAULT_PREFERENCES);
+  const [sidebarLayout, setSidebarLayout] = useState<SidebarLayout>(() =>
+    createDefaultSidebarLayout(),
+  );
+  const sidebarLayoutRef = useRef<SidebarLayout>(sidebarLayout);
+  const layoutQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingLayoutWritesRef = useRef(0);
+  const [layoutSaving, setLayoutSaving] = useState(false);
+  const [activeTabId, setActiveTabId] = useState<string>('settings');
+  const [registryVersion, setRegistryVersion] = useState(0);
   const [hydrated, setHydrated] = useState(() => !isTauriRuntime());
   const [errorState, setErrorState] = useState<ErrorState | null>(null);
+
+  useEffect(() => navRegistry.subscribe(() => setRegistryVersion((v) => v + 1)), []);
 
   useEffect(() => {
     let active = true;
@@ -45,9 +67,10 @@ export function App() {
         return;
       }
       try {
-        const [bootstrap, storedPrefs] = await Promise.all([
+        const [bootstrap, storedPrefs, storedLayout] = await Promise.all([
           invoke<BootstrapInfo>('get_bootstrap_info'),
           invoke<LanguagePreferences>('get_language_preferences'),
+          invoke<SidebarLayout>('get_sidebar_layout'),
         ]);
         if (!active) return;
 
@@ -55,6 +78,10 @@ export function App() {
         const parsedPrefs = LanguagePreferencesSchema.parse(storedPrefs);
         setPreferences(parsedPrefs);
         await setUiLanguage(parsedPrefs.uiLanguage);
+
+        const parsedLayout = SidebarLayoutSchema.parse(storedLayout);
+        sidebarLayoutRef.current = parsedLayout;
+        setSidebarLayout(parsedLayout);
 
         const engineHealth = await invoke<EngineHealth>('ping_engine');
         if (!active) return;
@@ -75,6 +102,47 @@ export function App() {
     };
   }, []);
 
+  // Keep registryVersion referenced so plugin tab updates trigger re-render cleanly.
+  void registryVersion;
+  const allTabs = navRegistry.resolveAllTabs(sidebarLayout);
+  const visibleTabs = navRegistry.resolveVisibleTabs(sidebarLayout);
+  const activeTab =
+    visibleTabs.find((tab) => tab.id === activeTabId) ??
+    visibleTabs[0] ??
+    navRegistry.getTab('settings');
+
+  const mutateSidebarLayout = (
+    updater: (current: SidebarLayout) => SidebarLayout,
+  ): Promise<void> => {
+    pendingLayoutWritesRef.current += 1;
+    setLayoutSaving(true);
+
+    const run = layoutQueueRef.current.then(async () => {
+      setErrorState(null);
+      try {
+        const next = updater(sidebarLayoutRef.current);
+        if (isTauriRuntime()) {
+          try {
+            await invoke<SidebarLayout>('set_sidebar_layout', { layout: next });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            setErrorState({ key: 'preferencesSaveFailed', message });
+            throw err;
+          }
+        }
+        sidebarLayoutRef.current = next;
+        setSidebarLayout(next);
+      } finally {
+        pendingLayoutWritesRef.current = Math.max(0, pendingLayoutWritesRef.current - 1);
+        setLayoutSaving(pendingLayoutWritesRef.current > 0);
+      }
+    });
+
+    // Keep the queue alive even if a write fails so subsequent mutations still run.
+    layoutQueueRef.current = run.catch(() => {});
+    return run;
+  };
+
   const handleUpdatePreferences = async (next: LanguagePreferences) => {
     setErrorState(null);
 
@@ -92,6 +160,30 @@ export function App() {
     await setUiLanguage(next.uiLanguage);
   };
 
+  const handleToggleCollapse = () => {
+    if (!hydrated || layoutSaving) {
+      return;
+    }
+    void mutateSidebarLayout((current) => ({
+      ...current,
+      collapsed: !current.collapsed,
+    })).catch(() => {});
+  };
+
+  const handleToggleVisibility = async (tab: NavTabDefinition) => {
+    if (!hydrated) {
+      return;
+    }
+    await mutateSidebarLayout((current) => toggleTabVisibility(current, tab));
+  };
+
+  const handleResetLayout = async () => {
+    if (!hydrated) {
+      return;
+    }
+    await mutateSidebarLayout(() => createDefaultSidebarLayout());
+  };
+
   const restartsLabel = info
     ? t('common:plurals.restarts', { count: info.sidecar.restartCount })
     : '';
@@ -103,85 +195,110 @@ export function App() {
     : '';
 
   const engineStatusClass =
-    health?.status === 'degraded' ? 'mt-1 font-mono text-amber-400' : 'mt-1 font-mono text-emerald-400';
+    health?.status === 'degraded'
+      ? 'mt-1 font-mono text-amber-400'
+      : 'mt-1 font-mono text-emerald-400';
 
   return (
-    <main className="flex min-h-screen flex-col items-center justify-center p-8">
-      <div className="w-full max-w-2xl space-y-5 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 shadow-xl">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-white">
-              {t('common:appName')}
-            </h1>
-            <p className="mt-1 text-sm text-zinc-400">{t('common:subtitle')}</p>
-          </div>
-          <span className="shrink-0 rounded-full border border-zinc-700 bg-zinc-800/80 px-3 py-1 text-xs font-medium text-zinc-300">
-            {t('common:phaseBadge')}
-          </span>
-        </div>
+    <div className="flex h-screen overflow-hidden bg-zinc-950 text-zinc-100">
+      <Sidebar
+        tabs={visibleTabs}
+        activeTabId={activeTab?.id ?? 'settings'}
+        collapsed={sidebarLayout.collapsed}
+        collapseDisabled={!hydrated || layoutSaving}
+        onSelectTab={setActiveTabId}
+        onToggleCollapse={handleToggleCollapse}
+      />
 
-        {errorState && (
-          <div className="rounded-lg border border-red-900/60 bg-red-950/40 p-3 text-sm text-red-300">
-            {t(`errors:${errorState.key}`, { message: errorState.message })}
+      <main className="flex-1 overflow-y-auto">
+        {activeTab?.id === 'settings' ? (
+          <div className="mx-auto max-w-3xl space-y-5 p-8">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h1 className="text-2xl font-semibold tracking-tight text-white">
+                  {t('nav:tabs.settings.label')}
+                </h1>
+                <p className="mt-1 text-sm text-zinc-400">{t('common:subtitle')}</p>
+              </div>
+              <span className="shrink-0 rounded-full border border-zinc-700 bg-zinc-800/80 px-3 py-1 text-xs font-medium text-zinc-300">
+                {t('common:phaseBadge')}
+              </span>
+            </div>
+
+            {errorState && (
+              <div className="rounded-lg border border-red-900/60 bg-red-950/40 p-3 text-sm text-red-300">
+                {t(`errors:${errorState.key}`, { message: errorState.message })}
+              </div>
+            )}
+
+            <LanguageSettingsCard
+              preferences={preferences}
+              disabled={!hydrated}
+              onUpdate={handleUpdatePreferences}
+            />
+
+            <SidebarPreferencesCard
+              tabs={allTabs}
+              layout={sidebarLayout}
+              disabled={!hydrated || layoutSaving}
+              onToggleVisibility={handleToggleVisibility}
+              onResetLayout={handleResetLayout}
+            />
+
+            <div className="grid gap-3 text-sm">
+              <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-3">
+                <div className="text-xs uppercase tracking-wider text-zinc-500">
+                  {t('common:diagnostics.dataDirectory')}
+                </div>
+                <div className="mt-1 font-mono text-zinc-200">
+                  {info?.dataDir ?? t('common:status.loading')}
+                </div>
+              </div>
+              <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-3">
+                <div className="text-xs uppercase tracking-wider text-zinc-500">
+                  {t('common:diagnostics.sqliteDatabase')}
+                </div>
+                <div className="mt-1 font-mono text-zinc-200">
+                  {info?.dbPath ?? t('common:status.loading')}
+                </div>
+              </div>
+              <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-3">
+                <div className="text-xs uppercase tracking-wider text-zinc-500">
+                  {t('common:diagnostics.sidecarSupervisor')}
+                </div>
+                <div className="mt-1 font-mono text-zinc-200">
+                  {info
+                    ? t('common:diagnostics.sidecarSummary', {
+                        state: info.sidecar.running
+                          ? t('common:status.running')
+                          : t('common:status.stopped'),
+                        port: info.sidecar.port,
+                        pid: info.sidecar.pid ?? t('common:status.none'),
+                        restarts: restartsLabel,
+                      })
+                    : t('common:status.loading')}
+                </div>
+              </div>
+              <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-3">
+                <div className="text-xs uppercase tracking-wider text-zinc-500">
+                  {t('common:diagnostics.engineRpcHealth')}
+                </div>
+                <div className={engineStatusClass}>
+                  {health
+                    ? t('common:diagnostics.engineSummary', {
+                        status: engineStatusLabel,
+                        version: health.version,
+                        pid: health.pid,
+                      })
+                    : t('common:status.checking')}
+                </div>
+              </div>
+            </div>
           </div>
+        ) : (
+          activeTab && <WorkspacePlaceholder tab={activeTab} />
         )}
-
-        <LanguageSettingsCard
-          preferences={preferences}
-          disabled={!hydrated}
-          onUpdate={handleUpdatePreferences}
-        />
-
-        <div className="grid gap-3 text-sm">
-          <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
-            <div className="text-xs uppercase tracking-wider text-zinc-500">
-              {t('common:diagnostics.dataDirectory')}
-            </div>
-            <div className="mt-1 font-mono text-zinc-200">
-              {info?.dataDir ?? t('common:status.loading')}
-            </div>
-          </div>
-          <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
-            <div className="text-xs uppercase tracking-wider text-zinc-500">
-              {t('common:diagnostics.sqliteDatabase')}
-            </div>
-            <div className="mt-1 font-mono text-zinc-200">
-              {info?.dbPath ?? t('common:status.loading')}
-            </div>
-          </div>
-          <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
-            <div className="text-xs uppercase tracking-wider text-zinc-500">
-              {t('common:diagnostics.sidecarSupervisor')}
-            </div>
-            <div className="mt-1 font-mono text-zinc-200">
-              {info
-                ? t('common:diagnostics.sidecarSummary', {
-                    state: info.sidecar.running
-                      ? t('common:status.running')
-                      : t('common:status.stopped'),
-                    port: info.sidecar.port,
-                    pid: info.sidecar.pid ?? t('common:status.none'),
-                    restarts: restartsLabel,
-                  })
-                : t('common:status.loading')}
-            </div>
-          </div>
-          <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
-            <div className="text-xs uppercase tracking-wider text-zinc-500">
-              {t('common:diagnostics.engineRpcHealth')}
-            </div>
-            <div className={engineStatusClass}>
-              {health
-                ? t('common:diagnostics.engineSummary', {
-                    status: engineStatusLabel,
-                    version: health.version,
-                    pid: health.pid,
-                  })
-                : t('common:status.checking')}
-            </div>
-          </div>
-        </div>
-      </div>
-    </main>
+      </main>
+    </div>
   );
 }

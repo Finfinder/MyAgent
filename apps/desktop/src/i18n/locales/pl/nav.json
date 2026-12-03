@@ -1,0 +1,64 @@
+{
+  "sidebar": {
+    "collapse": "Zwiń menu",
+    "expand": "Rozwiń menu",
+    "coreSection": "Przestrzeń robocza",
+    "pluginSection": "Wtyczki"
+  },
+  "tabs": {
+    "models": {
+      "label": "Modele",
+      "description": "Lokalne modele GGUF (Hugging Face / llama.cpp) oraz bramka dostawców chmurowych w stylu OmniRoute.",
+      "targetPhase": "Faza 3 (v0.3.0)"
+    },
+    "chats": {
+      "label": "Chaty",
+      "description": "Wielowątkowe rozmowy z gałęziami, porównywaniem modeli, blokami rozumowania i wyborem trybu Piaskownica / System.",
+      "targetPhase": "Faza 4 (v0.4.0)"
+    },
+    "projects": {
+      "label": "Projekty",
+      "description": "Izolowane przestrzenie robocze grupujące chaty, instrukcje PROJECT.md, bazy RAG i uprawnienia folderów.",
+      "targetPhase": "Faza 4 (v0.4.0)"
+    },
+    "images": {
+      "label": "Obrazy",
+      "description": "Generowanie i edycja obrazów lokalnie (stable-diffusion.cpp / ComfyUI) oraz przez API chmurowe.",
+      "targetPhase": "Faza 6 (v0.6.0)"
+    },
+    "video": {
+      "label": "Wideo",
+      "description": "Generowanie wideo lokalnie (Wan 2.1/2.2, LTX-Video GGUF) i w chmurze z kolejką VRAM.",
+      "targetPhase": "Faza 6 (v0.6.0)"
+    },
+    "translator": {
+      "label": "Tłumacz",
+      "description": "Wielomodalny tłumacz tekstu, dokumentów, audio/napisów (whisper.cpp) oraz obrazów (OCR).",
+      "targetPhase": "Faza 6 (v0.6.0)"
+    },
+    "rag": {
+      "label": "RAG",
+      "description": "Lokalna baza wiedzy z wyszukiwaniem hybrydowym (LanceDB Vector + BM25), BGE-M3 i debugerem zapytań.",
+      "targetPhase": "Faza 5 (v0.5.0)"
+    },
+    "agents": {
+      "label": "Agenci",
+      "description": "Kreator autonomicznych agentów, pamięć USER.md / MEMORY.md, skille SKILL.md oraz silnik Dreaming.",
+      "targetPhase": "Faza 7–8 (v0.7.0–v0.8.0)"
+    },
+    "kanban": {
+      "label": "Kanban",
+      "description": "Tablica zadań dla agentów z zależnościami, wyzwalaczami, akceptacją HITL i podglądem diffów na żywo.",
+      "targetPhase": "Faza 8 (v0.8.0)"
+    },
+    "settings": {
+      "label": "Ustawienia",
+      "description": "Język, układ menu, bezpieczeństwo, Sejf Poświadczeń, sprzęt GPU/VRAM oraz integracje CLI/IDE.",
+      "targetPhase": "Aktywna (Faza 1)"
+    }
+  },
+  "placeholder": {
+    "plannedBadge": "Zaplanowane: {{phase}}",
+    "readyNote": "Zakładka jest zarejestrowana w NavRegistry i gotowa na implementację docelowego modułu."
+  }
+}

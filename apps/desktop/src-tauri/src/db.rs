@@ -10,6 +10,35 @@ pub struct LanguagePreferences {
     pub ai_language: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SidebarLayout {
+    pub order: Vec<String>,
+    pub hidden_ids: Vec<String>,
+    pub collapsed: bool,
+}
+
+impl Default for SidebarLayout {
+    fn default() -> Self {
+        Self {
+            order: vec![
+                "models".to_string(),
+                "chats".to_string(),
+                "projects".to_string(),
+                "images".to_string(),
+                "video".to_string(),
+                "translator".to_string(),
+                "rag".to_string(),
+                "agents".to_string(),
+                "kanban".to_string(),
+                "settings".to_string(),
+            ],
+            hidden_ids: Vec::new(),
+            collapsed: false,
+        }
+    }
+}
+
 impl Default for LanguagePreferences {
     fn default() -> Self {
         Self {
@@ -138,6 +167,35 @@ pub fn set_language_preferences(
     Ok(())
 }
 
+/// Reads persisted sidebar layout from `app_preferences`.
+pub fn get_sidebar_layout(conn: &Connection) -> Result<SidebarLayout, DbError> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_preferences WHERE key = 'sidebar_layout'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    match raw {
+        Some(json) => serde_json::from_str::<SidebarLayout>(&json)
+            .map_err(|e| DbError::InvalidValue(format!("corrupt sidebar_layout JSON: {e}"))),
+        None => Ok(SidebarLayout::default()),
+    }
+}
+
+/// Persists sidebar layout (order, hidden tabs, collapsed state) in `app_preferences`.
+pub fn set_sidebar_layout(conn: &Connection, layout: &SidebarLayout) -> Result<(), DbError> {
+    let json = serde_json::to_string(layout)
+        .map_err(|e| DbError::InvalidValue(format!("failed to serialize sidebar_layout: {e}")))?;
+    conn.execute(
+        "INSERT INTO app_preferences (key, value, updated_at) VALUES ('sidebar_layout', ?1, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+        [json],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +240,23 @@ mod tests {
             ai_language: "auto".to_string(),
         };
         assert!(set_language_preferences(&mut conn2, &invalid).is_err());
+
+        let default_layout = get_sidebar_layout(&conn2).expect("read default layout");
+        assert_eq!(default_layout, SidebarLayout::default());
+        assert_eq!(default_layout.order.len(), 10);
+
+        let custom_layout = SidebarLayout {
+            order: vec![
+                "chats".to_string(),
+                "models".to_string(),
+                "settings".to_string(),
+            ],
+            hidden_ids: vec!["video".to_string()],
+            collapsed: true,
+        };
+        set_sidebar_layout(&conn2, &custom_layout).expect("save sidebar layout");
+        let loaded_layout = get_sidebar_layout(&conn2).expect("reload sidebar layout");
+        assert_eq!(loaded_layout, custom_layout);
 
         drop(conn2);
 

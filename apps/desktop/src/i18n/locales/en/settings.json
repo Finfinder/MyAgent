@@ -12,5 +12,15 @@
       "auto": "Match interface language (Auto)"
     },
     "savedNotice": "Language preferences saved to SQLite."
+  },
+  "sidebar": {
+    "sectionTitle": "Sidebar Layout",
+    "sectionDescription": "Toggle visible tabs or restore the default sidebar order.",
+    "resetButton": "Reset to default layout",
+    "requiredBadge": "Required",
+    "visibleLabel": "Visible",
+    "hiddenLabel": "Hidden",
+    "toggleTabVisibility": "Toggle {{label}} tab visibility",
+    "savedNotice": "Sidebar layout saved to SQLite."
   }
 }

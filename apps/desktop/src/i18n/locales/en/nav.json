@@ -1,0 +1,64 @@
+{
+  "sidebar": {
+    "collapse": "Collapse sidebar",
+    "expand": "Expand sidebar",
+    "coreSection": "Workspace",
+    "pluginSection": "Plugins"
+  },
+  "tabs": {
+    "models": {
+      "label": "Models",
+      "description": "Local GGUF hosting (Hugging Face / llama.cpp) and OmniRoute-style cloud provider gateway.",
+      "targetPhase": "Phase 3 (v0.3.0)"
+    },
+    "chats": {
+      "label": "Chats",
+      "description": "Multi-threaded conversations with branching, model comparison, reasoning blocks, and Sandbox / System switcher.",
+      "targetPhase": "Phase 4 (v0.4.0)"
+    },
+    "projects": {
+      "label": "Projects",
+      "description": "Isolated workspaces grouping chats, PROJECT.md instructions, RAG collections, and folder permissions.",
+      "targetPhase": "Phase 4 (v0.4.0)"
+    },
+    "images": {
+      "label": "Images",
+      "description": "Local image generation and editing (stable-diffusion.cpp / ComfyUI) plus cloud image APIs.",
+      "targetPhase": "Phase 6 (v0.6.0)"
+    },
+    "video": {
+      "label": "Video",
+      "description": "Local video generation (Wan 2.1/2.2, LTX-Video GGUF) and cloud providers with VRAM queue management.",
+      "targetPhase": "Phase 6 (v0.6.0)"
+    },
+    "translator": {
+      "label": "Translator",
+      "description": "Multimodal translator for text, documents, audio/subtitles (whisper.cpp), and image OCR.",
+      "targetPhase": "Phase 6 (v0.6.0)"
+    },
+    "rag": {
+      "label": "RAG",
+      "description": "Local knowledge base with hybrid retrieval (LanceDB Vector + BM25), BGE-M3, and retrieval debugger.",
+      "targetPhase": "Phase 5 (v0.5.0)"
+    },
+    "agents": {
+      "label": "Agents",
+      "description": "Autonomous agent builder, USER.md / MEMORY.md memory, SKILL.md skills, and Dreaming consolidation.",
+      "targetPhase": "Phase 7–8 (v0.7.0–v0.8.0)"
+    },
+    "kanban": {
+      "label": "Kanban",
+      "description": "Agent task board with dependencies, triggers, HITL approvals, and live diff streaming.",
+      "targetPhase": "Phase 8 (v0.8.0)"
+    },
+    "settings": {
+      "label": "Settings",
+      "description": "Language, sidebar layout, security, Credential Vault, GPU/VRAM hardware, and CLI/IDE integrations.",
+      "targetPhase": "Active (Phase 1)"
+    }
+  },
+  "placeholder": {
+    "plannedBadge": "Planned: {{phase}}",
+    "readyNote": "This tab is registered in NavRegistry and ready for its target module implementation."
+  }
+}
