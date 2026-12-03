@@ -31,6 +31,7 @@ export interface MockTauriState {
     protectionMode: 'os_keychain' | 'master_password' | 'windows_hello';
     masterPassword: string | null;
     windowsHelloAvailable: boolean;
+    nextEntryId: number;
     entries: MockVaultEntryRecord[];
   };
   invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }>;
@@ -85,6 +86,7 @@ export async function installTauriMock(
         protectionMode: 'os_keychain',
         masterPassword: null,
         windowsHelloAvailable: opts.windowsHelloAvailable ?? true,
+        nextEntryId: 1,
         entries: [],
       },
       invokedCommands: [],
@@ -220,7 +222,13 @@ export async function installTauriMock(
             serviceUrl: string | null;
             secrets: Record<string, string>;
           };
-          const id = `entry-${state.vault.entries.length + 1}`;
+          const existingIds = new Set(state.vault.entries.map((entry) => entry.id));
+          let seq = state.vault.nextEntryId;
+          while (existingIds.has(`entry-${seq}`)) {
+            seq += 1;
+          }
+          const id = `entry-${seq}`;
+          state.vault.nextEntryId = seq + 1;
           const now = '2026-12-03 15:00:00';
           const record: MockVaultEntryRecord = {
             id,

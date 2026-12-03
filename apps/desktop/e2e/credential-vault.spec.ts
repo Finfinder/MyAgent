@@ -24,8 +24,16 @@ test.describe('Encrypted Credential Vault UI', () => {
     await expect(page.getByText('vault://entry-1 · https://github.com')).toBeVisible();
     await expect(page.getByText('Wpisy: 1')).toBeVisible();
 
-    // Plaintext secret must never be rendered in the DOM
+    // Plaintext secret must never be rendered in the DOM or retained in form inputs
     await expect(page.locator('body')).not.toContainText('secret-pass-2026');
+    await expect(page.locator('#vault-field-password')).toHaveValue('');
+    await expect(page.locator('#vault-field-username')).toHaveValue('');
+    const retainedSecretInInputs = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('input, textarea')).some((el) =>
+        (el as HTMLInputElement | HTMLTextAreaElement).value.includes('secret-pass-2026'),
+      ),
+    );
+    expect(retainedSecretInInputs).toBe(false);
 
     // Verify backend received the exact whitespace-sensitive password untouched
     const state = await readMockState(page);
