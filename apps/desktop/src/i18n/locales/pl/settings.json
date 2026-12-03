@@ -138,5 +138,35 @@
     "auditLogTitle": "Niezmienny dziennik audytu SQLite (audit_logs)",
     "refreshButton": "Odśwież",
     "emptyAuditLogs": "Brak zarejestrowanych zdarzeń bezpieczeństwa."
+  },
+  "fsPolicies": {
+    "sectionTitle": "Uprawnienia plików i Shadow Backup",
+    "sectionDescription": "Trójpoziomowa ochrona folderów i dysków (RO, RW-NoDelete, Full) z kanonikalizacją ścieżek, blokadą symlink escape oraz automatycznymi kopiami Shadow Backup w .myagent/trash-history/.",
+    "pathLabel": "Ścieżka katalogu (bezwzględna)",
+    "pathPlaceholder": "np. C:\\Projekty\\MojaAplikacja",
+    "tierLabel": "Poziom dostępu",
+    "labelInput": "Etykieta (opcjonalnie)",
+    "labelPlaceholder": "np. Repozytorium robocze",
+    "softDeleteLabel": "Miękkie usuwanie (kopia przed usunięciem)",
+    "addButton": "Dodaj regułę",
+    "activePoliciesTitle": "Aktywne reguły folderów",
+    "emptyPolicies": "Brak skonfigurowanych reguł dostępu do folderów (domyślnie dostęp jest zablokowany).",
+    "changeTierLabel": "Zmień poziom dostępu dla {{path}}",
+    "deletePolicyLabel": "Usuń regułę dla {{path}}",
+    "backupsTitle": "Historia Shadow Backup (.myagent/trash-history/)",
+    "emptyBackups": "Brak zapisanych kopii Shadow Backup.",
+    "restoreButton": "Przywróć",
+    "restoreBackupLabel": "Przywróć kopię pliku {{path}}",
+    "restoredBadge": "Przywrócono",
+    "bytesLabel": "{{bytes}} B",
+    "tiers": {
+      "ro": "RO (Tylko odczyt)",
+      "rw_no_delete": "RW-NoDelete (Bez usuwania)",
+      "full": "Full (Pełny dostęp)"
+    },
+    "backupReasons": {
+      "pre_write": "Kopia przed zapisem",
+      "soft_delete": "Kopia przed usunięciem"
+    }
   }
 }

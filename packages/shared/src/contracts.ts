@@ -238,3 +238,41 @@ export const AuditLogEntrySchema = z.object({
   createdAt: z.string(),
 });
 export type AuditLogEntry = z.infer<typeof AuditLogEntrySchema>;
+
+/**
+ * 3-tier filesystem access policy level enforced by the Rust FS Guard.
+ */
+export const FsAccessTierSchema = z.enum(['ro', 'rw_no_delete', 'full']);
+export type FsAccessTier = z.infer<typeof FsAccessTierSchema>;
+
+/**
+ * Persisted directory/drive access policy rule stored in SQLite `fs_policy_rules`.
+ */
+export const FsPolicyRuleSchema = z.object({
+  id: z.string().min(1),
+  rootPath: z.string().min(1),
+  tier: FsAccessTierSchema,
+  softDelete: z.boolean(),
+  label: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type FsPolicyRule = z.infer<typeof FsPolicyRuleSchema>;
+
+/**
+ * Automatic Shadow Backup snapshot stored in `.myagent/trash-history/`.
+ */
+export const ShadowBackupReasonSchema = z.enum(['pre_write', 'soft_delete']);
+export type ShadowBackupReason = z.infer<typeof ShadowBackupReasonSchema>;
+
+export const ShadowBackupEntrySchema = z.object({
+  id: z.string().min(1),
+  policyId: z.string().min(1),
+  originalPath: z.string().min(1),
+  backupPath: z.string().min(1),
+  sizeBytes: z.number().int().nonnegative(),
+  reason: ShadowBackupReasonSchema,
+  createdAt: z.string(),
+  restoredAt: z.string().nullable(),
+});
+export type ShadowBackupEntry = z.infer<typeof ShadowBackupEntrySchema>;

@@ -21,6 +21,27 @@ export interface MockAuditLogRecord {
   createdAt: string;
 }
 
+export interface MockFsPolicyRecord {
+  id: string;
+  rootPath: string;
+  tier: 'ro' | 'rw_no_delete' | 'full';
+  softDelete: boolean;
+  label: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MockShadowBackupRecord {
+  id: string;
+  policyId: string;
+  originalPath: string;
+  backupPath: string;
+  sizeBytes: number;
+  reason: 'pre_write' | 'soft_delete';
+  createdAt: string;
+  restoredAt: string | null;
+}
+
 export interface MockTauriState {
   preferences: {
     uiLanguage: 'pl' | 'en';
@@ -44,6 +65,11 @@ export interface MockTauriState {
     nextEntryId: number;
     entries: MockVaultEntryRecord[];
   };
+  fsPolicies: {
+    nextPolicyId: number;
+    rules: MockFsPolicyRecord[];
+    backups: MockShadowBackupRecord[];
+  };
   auditLogs: MockAuditLogRecord[];
   invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }>;
 }
@@ -52,6 +78,7 @@ export interface TauriMockOverrides {
   uiLanguage?: 'pl' | 'en';
   theme?: 'dark' | 'light';
   windowsHelloAvailable?: boolean;
+  initialShadowBackups?: MockShadowBackupRecord[];
 }
 
 /**
@@ -99,6 +126,11 @@ export async function installTauriMock(
         windowsHelloAvailable: opts.windowsHelloAvailable ?? true,
         nextEntryId: 1,
         entries: [],
+      },
+      fsPolicies: {
+        nextPolicyId: 1,
+        rules: [],
+        backups: opts.initialShadowBackups ?? [],
       },
       auditLogs: [],
       invokedCommands: [],
@@ -376,6 +408,81 @@ export async function installTauriMock(
             matchedCategories: Array.from(categories).sort(),
             matchedVaultHandles: Array.from(handles).sort(),
           };
+        }
+
+        case 'list_fs_policies':
+          return structuredClone(state.fsPolicies.rules);
+
+        case 'upsert_fs_policy': {
+          const rootPath = String(args.rootPath ?? '').trim();
+          const tier = args.tier as MockFsPolicyRecord['tier'];
+          const softDelete = Boolean(args.softDelete);
+          const label =
+            typeof args.label === 'string' && args.label.trim() ? args.label.trim() : null;
+          const now = '2026-12-03 18:45:00';
+          const existing = state.fsPolicies.rules.find(
+            (r) => r.rootPath.toLowerCase() === rootPath.toLowerCase(),
+          );
+          if (existing) {
+            existing.tier = tier;
+            existing.softDelete = softDelete;
+            existing.label = label;
+            existing.updatedAt = now;
+            appendAudit('user', 'fs.policy.update', existing.rootPath, 'ok', tier);
+            saveState(state);
+            return structuredClone(existing);
+          }
+          const existingIds = new Set(state.fsPolicies.rules.map((r) => r.id));
+          let seq = state.fsPolicies.nextPolicyId;
+          while (existingIds.has(`policy-${seq}`)) {
+            seq += 1;
+          }
+          const id = `policy-${seq}`;
+          state.fsPolicies.nextPolicyId = seq + 1;
+          const created: MockFsPolicyRecord = {
+            id,
+            rootPath,
+            tier,
+            softDelete,
+            label,
+            createdAt: now,
+            updatedAt: now,
+          };
+          state.fsPolicies.rules.push(created);
+          appendAudit('user', 'fs.policy.add', rootPath, 'ok', tier);
+          saveState(state);
+          return structuredClone(created);
+        }
+
+        case 'delete_fs_policy': {
+          const id = String(args.id ?? '');
+          const idx = state.fsPolicies.rules.findIndex((r) => r.id === id);
+          if (idx === -1) {
+            throw new Error(`Policy not found: ${id}`);
+          }
+          const removed = state.fsPolicies.rules[idx];
+          state.fsPolicies.rules.splice(idx, 1);
+          appendAudit('user', 'fs.policy.delete', removed.rootPath, 'ok', removed.tier);
+          saveState(state);
+          return null;
+        }
+
+        case 'list_shadow_backups': {
+          const limit =
+            typeof args.limit === 'number' ? Math.max(1, Math.min(500, args.limit)) : 50;
+          return structuredClone(state.fsPolicies.backups.slice(0, limit));
+        }
+
+        case 'restore_shadow_backup': {
+          const backupId = String(args.backupId ?? '');
+          const backup = state.fsPolicies.backups.find((b) => b.id === backupId);
+          if (!backup) {
+            throw new Error(`Shadow backup not found: ${backupId}`);
+          }
+          backup.restoredAt = '2026-12-03 18:46:00';
+          appendAudit('user', 'fs.backup.restore', backup.originalPath, 'ok', backup.id);
+          saveState(state);
+          return structuredClone(backup);
         }
 
         case 'set_vault_master_password': {

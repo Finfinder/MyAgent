@@ -62,7 +62,7 @@ test.describe('Encrypted Credential Vault UI', () => {
 
     // Lock vault
     await page.getByRole('button', { name: 'Zablokuj sejf' }).click();
-    await expect(page.getByText('Zablokowany')).toBeVisible();
+    await expect(page.getByText('Zablokowany', { exact: true })).toBeVisible();
 
     // Delete button must be disabled while vault is locked
     const deleteBtn = page.getByRole('button', { name: 'Usuń wpis OpenAI Key' });
@@ -72,7 +72,7 @@ test.describe('Encrypted Credential Vault UI', () => {
     await page.getByPlaceholder('Wpisz hasło główne...').fill('WrongPass123');
     await page.getByRole('button', { name: 'Odblokuj sejf' }).click();
     await expect(page.getByText(/Authentication failed/i)).toBeVisible();
-    await expect(page.getByText('Zablokowany')).toBeVisible();
+    await expect(page.getByText('Zablokowany', { exact: true })).toBeVisible();
 
     // Correct password unlocks and previously unsaved secret/password inputs were cleared
     await page.getByPlaceholder('Wpisz hasło główne...').fill('StrongVault!2026');

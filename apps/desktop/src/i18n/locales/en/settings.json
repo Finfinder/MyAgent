@@ -138,5 +138,35 @@
     "auditLogTitle": "Immutable SQLite Audit Log (audit_logs)",
     "refreshButton": "Refresh",
     "emptyAuditLogs": "No security audit events recorded yet."
+  },
+  "fsPolicies": {
+    "sectionTitle": "Filesystem Permissions & Shadow Backup",
+    "sectionDescription": "3-tier folder & drive protection (RO, RW-NoDelete, Full) with path canonicalization, symlink-escape blocking, and automatic Shadow Backups in .myagent/trash-history/.",
+    "pathLabel": "Directory Path (absolute)",
+    "pathPlaceholder": "e.g. C:\\Projects\\MyApp",
+    "tierLabel": "Access Tier",
+    "labelInput": "Label (optional)",
+    "labelPlaceholder": "e.g. Working Repository",
+    "softDeleteLabel": "Soft-delete (backup before removing)",
+    "addButton": "Add rule",
+    "activePoliciesTitle": "Active Folder Rules",
+    "emptyPolicies": "No folder access rules configured yet (access is denied by default).",
+    "changeTierLabel": "Change access tier for {{path}}",
+    "deletePolicyLabel": "Delete rule for {{path}}",
+    "backupsTitle": "Shadow Backup History (.myagent/trash-history/)",
+    "emptyBackups": "No Shadow Backups recorded yet.",
+    "restoreButton": "Restore",
+    "restoreBackupLabel": "Restore backup of {{path}}",
+    "restoredBadge": "Restored",
+    "bytesLabel": "{{bytes}} B",
+    "tiers": {
+      "ro": "RO (Read-Only)",
+      "rw_no_delete": "RW-NoDelete (No Delete)",
+      "full": "Full (Full Access)"
+    },
+    "backupReasons": {
+      "pre_write": "Pre-write backup",
+      "soft_delete": "Soft-delete backup"
+    }
   }
 }

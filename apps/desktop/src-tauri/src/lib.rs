@@ -1,5 +1,6 @@
 mod data_dir;
 mod db;
+mod fs_guard;
 mod scrubber;
 mod supervisor;
 mod telemetry;
@@ -12,6 +13,7 @@ use tauri::{Manager, RunEvent, State};
 use zeroize::Zeroizing;
 
 use crate::db::{AppSettings, AuditLogEntry, LanguagePreferences, SidebarLayout};
+use crate::fs_guard::{FsPolicyGuard, FsPolicyRule, ShadowBackupEntry};
 use crate::scrubber::{ScrubResult, SecretScrubber};
 use crate::supervisor::{ProcessSupervisor, SidecarStatus};
 use crate::telemetry::{HardwareTelemetry, TelemetryMonitor};
@@ -25,6 +27,7 @@ pub struct AppState {
     pub telemetry: Arc<TelemetryMonitor>,
     pub vault: Arc<CredentialVault>,
     pub scrubber: Arc<SecretScrubber>,
+    pub fs_guard: Arc<FsPolicyGuard>,
 }
 
 #[derive(Debug, Serialize)]
@@ -269,6 +272,63 @@ fn scrub_text(
 }
 
 #[tauri::command]
+fn list_fs_policies(state: State<'_, AppState>) -> Result<Vec<FsPolicyRule>, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .fs_guard
+        .list_policies(&conn)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn upsert_fs_policy(
+    state: State<'_, AppState>,
+    root_path: String,
+    tier: String,
+    soft_delete: bool,
+    label: Option<String>,
+) -> Result<FsPolicyRule, String> {
+    let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .fs_guard
+        .upsert_policy(&mut conn, &root_path, &tier, soft_delete, label.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_fs_policy(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .fs_guard
+        .delete_policy(&mut conn, &id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_shadow_backups(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<ShadowBackupEntry>, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .fs_guard
+        .list_shadow_backups(&conn, limit.unwrap_or(50))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn restore_shadow_backup(
+    state: State<'_, AppState>,
+    backup_id: String,
+) -> Result<ShadowBackupEntry, String> {
+    let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .fs_guard
+        .restore_shadow_backup(&mut conn, &backup_id, "user")
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn ping_engine(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let status = state.supervisor.status();
     if !status.running || status.port == 0 {
@@ -327,6 +387,8 @@ pub fn run() {
     let vault = Arc::new(CredentialVault::initialize_resilient(&conn));
     let scrubber = Arc::new(SecretScrubber::new());
     let _ = scrubber.refresh_from_vault(&vault, &conn);
+    let fs_guard =
+        Arc::new(FsPolicyGuard::new(&data_dir).expect("failed to initialize FS Policy Guard"));
 
     let engine_entry = resolve_engine_entrypoint();
     let supervisor = Arc::new(ProcessSupervisor::new(data_dir.clone(), engine_entry));
@@ -347,6 +409,7 @@ pub fn run() {
             telemetry,
             vault,
             scrubber,
+            fs_guard,
         })
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -376,6 +439,11 @@ pub fn run() {
             set_vault_windows_hello,
             list_audit_logs,
             scrub_text,
+            list_fs_policies,
+            upsert_fs_policy,
+            delete_fs_policy,
+            list_shadow_backups,
+            restore_shadow_backup,
             ping_engine
         ])
         .build(tauri::generate_context!())

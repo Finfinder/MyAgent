@@ -32,3 +32,4 @@ uuid = { version = "1", features = ["v4"] }
 aho-corasick = "1"
 regex = "1"
 base64 = "0.22"
+cap-std = "3"
