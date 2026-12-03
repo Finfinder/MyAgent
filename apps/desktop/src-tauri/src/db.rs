@@ -97,6 +97,30 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 "#;
 
+const MIGRATION_002: &str = r#"
+CREATE TABLE IF NOT EXISTS vault_entries (
+    id TEXT PRIMARY KEY,
+    entry_type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    service_url TEXT,
+    nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS vault_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    protection_mode TEXT NOT NULL DEFAULT 'os_keychain',
+    kdf_salt BLOB,
+    wrapped_mek_nonce BLOB,
+    wrapped_mek BLOB,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+INSERT OR IGNORE INTO vault_meta (id, protection_mode) VALUES (1, 'os_keychain');
+"#;
+
 /// Opens the SQLite database in WAL mode and runs pending schema migrations.
 pub fn init_database(db_path: &Path) -> Result<Connection, DbError> {
     let conn = Connection::open(db_path)?;
@@ -111,19 +135,49 @@ pub fn init_database(db_path: &Path) -> Result<Connection, DbError> {
 fn run_migrations(conn: &Connection) -> Result<(), DbError> {
     conn.execute_batch(MIGRATION_001)?;
 
-    let already_applied: i64 = conn.query_row(
+    let v1_applied: i64 = conn.query_row(
         "SELECT COUNT(*) FROM schema_migrations WHERE version = 1",
         [],
         |row| row.get(0),
     )?;
 
-    if already_applied == 0 {
+    if v1_applied == 0 {
         conn.execute(
             "INSERT INTO schema_migrations (version) VALUES (?1)",
             [1_i64],
         )?;
     }
 
+    let v2_applied: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = 2",
+        [],
+        |row| row.get(0),
+    )?;
+
+    if v2_applied == 0 {
+        conn.execute_batch(MIGRATION_002)?;
+        conn.execute(
+            "INSERT INTO schema_migrations (version) VALUES (?1)",
+            [2_i64],
+        )?;
+    }
+
+    Ok(())
+}
+
+/// Appends a non-secret security/operational event to `audit_logs`.
+pub fn record_audit_log(
+    conn: &Connection,
+    actor: &str,
+    action: &str,
+    target: Option<&str>,
+    status: &str,
+    details: Option<&str>,
+) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO audit_logs (actor, action, target, status, details) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![actor, action, target, status, details],
+    )?;
     Ok(())
 }
 
@@ -292,7 +346,7 @@ mod tests {
                 row.get(0)
             })
             .expect("count migrations");
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
 
         let defaults = get_language_preferences(&conn2).expect("read defaults");
         assert_eq!(defaults, LanguagePreferences::default());

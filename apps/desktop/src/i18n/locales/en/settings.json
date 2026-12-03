@@ -26,6 +26,7 @@
   "sections": {
     "general": "General",
     "hardware": "Hardware & GPU",
+    "security": "Security",
     "diagnostics": "Diagnostics & Logs"
   },
   "appearance": {
@@ -71,5 +72,59 @@
   "diagnostics": {
     "sectionTitle": "Diagnostics & Logs",
     "sectionDescription": "Status of the Tauri/Rust core, local SQLite (WAL) database, and authenticated TypeScript sidecar."
+  },
+  "vault": {
+    "sectionTitle": "Encrypted Credential Vault",
+    "sectionDescription": "API keys, OAuth tokens, IMAP/SMTP mail, cloud drives, and website logins encrypted with AES-256-GCM. The Master Encryption Key (MEK) is protected by the OS keychain (DPAPI / Keychain) or Argon2id.",
+    "statusUnlocked": "Unlocked",
+    "statusLocked": "Locked",
+    "entriesCount": "Entries: {{count}}",
+    "protectionModeLabel": "Master Key Protection",
+    "modes": {
+      "os_keychain": "OS Native Keychain (DPAPI / Keychain)",
+      "master_password": "Master Password (Argon2id)",
+      "windows_hello": "Windows Hello + DPAPI"
+    },
+    "lockButton": "Lock vault",
+    "unlockButton": "Unlock vault",
+    "masterPasswordPlaceholder": "Enter master password...",
+    "protectionTitle": "Optional Additional Protection",
+    "enableMasterPassword": "Set master password (Argon2id)",
+    "disableMasterPassword": "Disable master password",
+    "newMasterPasswordPlaceholder": "New master password (min. 8 chars)",
+    "currentMasterPasswordPlaceholder": "Current master password",
+    "windowsHelloLabel": "Windows Hello Unlock",
+    "windowsHelloAvailable": "Available on this device",
+    "windowsHelloUnavailable": "Unavailable on this device",
+    "enableWindowsHello": "Enable Windows Hello",
+    "disableWindowsHello": "Disable Windows Hello",
+    "addEntryTitle": "Add Encrypted Credential",
+    "entryTypeLabel": "Credential Type",
+    "nameLabel": "Name",
+    "namePlaceholder": "e.g. OpenAI Personal or Work Gmail",
+    "serviceUrlLabel": "Service URL / Host (optional)",
+    "serviceUrlPlaceholder": "e.g. https://api.openai.com",
+    "addButton": "Encrypt & Save",
+    "savedEntriesTitle": "Stored Credentials (Metadata Only)",
+    "emptyEntries": "No credentials stored in the vault yet.",
+    "copyHandleLabel": "Copy handle for {{name}}",
+    "copiedHandle": "Copied",
+    "deleteEntryLabel": "Delete entry {{name}}",
+    "types": {
+      "api_key": "API Key",
+      "oauth_token": "OAuth Token",
+      "smtp_imap": "Email (IMAP / SMTP)",
+      "cloud_storage": "Cloud Storage",
+      "website_login": "Website Login"
+    },
+    "fields": {
+      "apiKey": "API Key",
+      "accessToken": "Access Token",
+      "refreshToken": "Refresh Token (optional)",
+      "username": "Username / Email",
+      "password": "Password / App Password",
+      "clientSecret": "Client Secret (optional)",
+      "totpSeed": "2FA TOTP Seed (optional)"
+    }
   }
 }

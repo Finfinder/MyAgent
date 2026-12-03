@@ -2,6 +2,7 @@ mod data_dir;
 mod db;
 mod supervisor;
 mod telemetry;
+mod vault;
 
 use serde::Serialize;
 use std::path::PathBuf;
@@ -11,13 +12,15 @@ use tauri::{Manager, RunEvent, State};
 use crate::db::{AppSettings, LanguagePreferences, SidebarLayout};
 use crate::supervisor::{ProcessSupervisor, SidecarStatus};
 use crate::telemetry::{HardwareTelemetry, TelemetryMonitor};
+use crate::vault::{CredentialVault, VaultEntryInput, VaultEntrySummary, VaultStatus};
 
 pub struct AppState {
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
-    pub db_conn: Mutex<rusqlite::Connection>,
+    pub db_conn: Arc<Mutex<rusqlite::Connection>>,
     pub supervisor: Arc<ProcessSupervisor>,
     pub telemetry: Arc<TelemetryMonitor>,
+    pub vault: Arc<CredentialVault>,
 }
 
 #[derive(Debug, Serialize)]
@@ -91,6 +94,126 @@ fn get_hardware_telemetry(state: State<'_, AppState>) -> HardwareTelemetry {
 }
 
 #[tauri::command]
+fn get_vault_status(state: State<'_, AppState>) -> Result<VaultStatus, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state.vault.status(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_vault_entries(state: State<'_, AppState>) -> Result<Vec<VaultEntrySummary>, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state.vault.list_entries(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_vault_entry(
+    state: State<'_, AppState>,
+    input: VaultEntryInput,
+) -> Result<VaultEntrySummary, String> {
+    let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .vault
+        .create_entry(&mut conn, &input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn update_vault_entry(
+    state: State<'_, AppState>,
+    id: String,
+    input: VaultEntryInput,
+) -> Result<VaultEntrySummary, String> {
+    let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .vault
+        .update_entry(&mut conn, &id, &input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_vault_entry(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .vault
+        .delete_entry(&mut conn, &id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn lock_vault(state: State<'_, AppState>) -> Result<VaultStatus, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state.vault.lock(&conn).map_err(|e| e.to_string())?;
+    state.vault.status(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn unlock_vault(
+    state: State<'_, AppState>,
+    master_password: Option<String>,
+) -> Result<VaultStatus, String> {
+    let db_conn = Arc::clone(&state.db_conn);
+    let vault = Arc::clone(&state.vault);
+    tauri::async_runtime::spawn_blocking(move || {
+        vault
+            .unlock_shared(&db_conn, master_password.as_deref())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_vault_master_password(
+    state: State<'_, AppState>,
+    new_password: String,
+    current_password: Option<String>,
+) -> Result<VaultStatus, String> {
+    let db_conn = Arc::clone(&state.db_conn);
+    let vault = Arc::clone(&state.vault);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut conn = db_conn.lock().map_err(|e| e.to_string())?;
+        vault
+            .set_master_password(&mut conn, &new_password, current_password.as_deref())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn disable_vault_master_password(
+    state: State<'_, AppState>,
+    current_password: String,
+) -> Result<VaultStatus, String> {
+    let db_conn = Arc::clone(&state.db_conn);
+    let vault = Arc::clone(&state.vault);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut conn = db_conn.lock().map_err(|e| e.to_string())?;
+        vault
+            .disable_master_password(&mut conn, &current_password)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_vault_windows_hello(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<VaultStatus, String> {
+    let db_conn = Arc::clone(&state.db_conn);
+    let vault = Arc::clone(&state.vault);
+    tauri::async_runtime::spawn_blocking(move || {
+        vault
+            .set_windows_hello_shared(&db_conn, enabled)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn ping_engine(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let status = state.supervisor.status();
     if !status.running || status.port == 0 {
@@ -146,6 +269,7 @@ pub fn run() {
 
     let db_path = data_dir.join("myagent.db");
     let conn = db::init_database(&db_path).expect("failed to initialize SQLite database");
+    let vault = Arc::new(CredentialVault::initialize_resilient(&conn));
 
     let engine_entry = resolve_engine_entrypoint();
     let supervisor = Arc::new(ProcessSupervisor::new(data_dir.clone(), engine_entry));
@@ -161,9 +285,10 @@ pub fn run() {
         .manage(AppState {
             data_dir,
             db_path,
-            db_conn: Mutex::new(conn),
+            db_conn: Arc::new(Mutex::new(conn)),
             supervisor,
             telemetry,
+            vault,
         })
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -181,6 +306,16 @@ pub fn run() {
             get_app_settings,
             set_app_settings,
             get_hardware_telemetry,
+            get_vault_status,
+            list_vault_entries,
+            create_vault_entry,
+            update_vault_entry,
+            delete_vault_entry,
+            lock_vault,
+            unlock_vault,
+            set_vault_master_password,
+            disable_vault_master_password,
+            set_vault_windows_hello,
             ping_engine
         ])
         .build(tauri::generate_context!())
