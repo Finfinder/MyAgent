@@ -5,7 +5,7 @@ mod supervisor;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::{RunEvent, State};
+use tauri::{Manager, RunEvent, State};
 
 use crate::db::LanguagePreferences;
 use crate::supervisor::{ProcessSupervisor, SidecarStatus};
@@ -121,6 +121,13 @@ pub fn run() {
             db_path,
             db_conn: Mutex::new(conn),
             supervisor,
+        })
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_info,
