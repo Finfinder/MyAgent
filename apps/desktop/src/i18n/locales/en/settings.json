@@ -50,7 +50,9 @@
     "liveTelemetryTitle": "Detected Resources & Temperatures",
     "cpuTempLabel": "CPU Temperature",
     "cpuTempSourceLabel": "CPU Sensor Source",
+    "cpuTempHint": "On Windows, enable Shared Memory Support in HWiNFO64 to read exact Ring-0 CPU core/package temperatures instead of the generic ACPI thermal zone.",
     "cpuTempSources": {
+      "hwinfo": "HWiNFO64 (Shared Memory)",
       "sysinfo": "OS Native Sensor",
       "acpi-thermal-zone": "Windows ACPI Thermal Zone"
     },
