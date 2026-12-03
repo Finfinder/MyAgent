@@ -189,4 +189,39 @@ export function toggleTabVisibility(layout: SidebarLayout, tab: NavTabDefinition
   };
 }
 
+/**
+ * Reorders `activeId` to the position of `overId` across the full resolved tab order,
+ * preserving hidden tabs and dynamically registered plugin tabs.
+ */
+export function reorderSidebarLayout(
+  registry: NavRegistry,
+  layout: SidebarLayout,
+  activeId: string,
+  overId: string,
+): SidebarLayout {
+  if (activeId === overId) {
+    return layout;
+  }
+
+  const fullOrder = registry.resolveAllTabs(layout).map((tab) => tab.id);
+  const oldIndex = fullOrder.indexOf(activeId);
+  const newIndex = fullOrder.indexOf(overId);
+
+  if (oldIndex === -1 || newIndex === -1) {
+    return layout;
+  }
+
+  const nextOrder = [...fullOrder];
+  const [moved] = nextOrder.splice(oldIndex, 1);
+  if (moved === undefined) {
+    return layout;
+  }
+  nextOrder.splice(newIndex, 0, moved);
+
+  return {
+    ...layout,
+    order: nextOrder,
+  };
+}
+
 export const navRegistry = new NavRegistry();

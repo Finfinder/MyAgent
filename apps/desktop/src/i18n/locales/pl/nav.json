@@ -3,7 +3,16 @@
     "collapse": "Zwiń menu",
     "expand": "Rozwiń menu",
     "coreSection": "Przestrzeń robocza",
-    "pluginSection": "Wtyczki"
+    "pluginSection": "Wtyczki",
+    "dragHandleLabel": "Zmień kolejność zakładki {{label}}",
+    "dnd": {
+      "instructions": "Naciśnij Spację lub Enter, aby podnieść zakładkę, użyj strzałek góra/dół do zmiany kolejności i naciśnij Spację, aby upuścić.",
+      "pickedUp": "Podniesiono zakładkę {{label}}.",
+      "movedOver": "Przesunięto zakładkę {{active}} nad {{over}}.",
+      "dropped": "Upuszczono zakładkę {{active}} na pozycji {{over}}.",
+      "droppedUnchanged": "Upuszczono zakładkę {{label}} bez zmiany pozycji.",
+      "cancelled": "Anulowano przenoszenie zakładki {{label}}."
+    }
   },
   "tabs": {
     "models": {

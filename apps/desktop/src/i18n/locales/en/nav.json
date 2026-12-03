@@ -3,7 +3,16 @@
     "collapse": "Collapse sidebar",
     "expand": "Expand sidebar",
     "coreSection": "Workspace",
-    "pluginSection": "Plugins"
+    "pluginSection": "Plugins",
+    "dragHandleLabel": "Reorder {{label}} tab",
+    "dnd": {
+      "instructions": "Press Space or Enter to pick up a tab, use Up and Down arrow keys to reorder, and press Space to drop.",
+      "pickedUp": "Picked up {{label}} tab.",
+      "movedOver": "Moved {{active}} tab over {{over}}.",
+      "dropped": "Dropped {{active}} tab onto {{over}} position.",
+      "droppedUnchanged": "Dropped {{label}} tab without changing order.",
+      "cancelled": "Reordering {{label}} tab was cancelled."
+    }
   },
   "tabs": {
     "models": {
