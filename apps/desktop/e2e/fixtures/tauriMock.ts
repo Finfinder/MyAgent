@@ -484,6 +484,11 @@ export async function installTauriMock(
           if (idx === -1) {
             throw new Error(`Policy not found: ${id}`);
           }
+          if (state.fsPolicies.ntfsDenyDelete[id]) {
+            throw new Error(
+              'Disable Windows NTFS DENY Delete protection before removing this folder policy',
+            );
+          }
           const removed = state.fsPolicies.rules[idx];
           state.fsPolicies.rules.splice(idx, 1);
           appendAudit('user', 'fs.policy.delete', removed.rootPath, 'ok', removed.tier);
@@ -532,6 +537,11 @@ export async function installTauriMock(
           if (!rule) {
             throw new Error(`Policy not found: ${policyId}`);
           }
+          if (enabled && rule.tier === 'full') {
+            throw new Error(
+              'NTFS DENY Delete is only applicable to RO or RW-NoDelete policy folders',
+            );
+          }
           state.fsPolicies.ntfsDenyDelete[policyId] = enabled;
           appendAudit(
             'user',
@@ -548,7 +558,7 @@ export async function installTauriMock(
             denyDeleteActive: enabled,
             details: enabled
               ? 'Applied Windows NTFS DENY (OI)(CI)(DE,DC) ACE'
-              : 'Removed Windows NTFS DENY ACE',
+              : 'Removed app-owned Windows NTFS DENY (OI)(CI)(DE,DC) ACE',
           };
         }
 

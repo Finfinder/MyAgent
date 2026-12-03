@@ -23,10 +23,15 @@ test.describe('Shell AST Command Guard, HITL Queue & NTFS ACL UI', () => {
     const aclToggle = page.getByRole('button', {
       name: 'Przełącz ochronę NTFS DENY Delete dla C:\\Work\\SafeRepo',
     });
+    const deletePolicyButton = page.getByRole('button', {
+      name: 'Usuń regułę dla C:\\Work\\SafeRepo',
+    });
     await expect(aclToggle).toHaveAttribute('aria-pressed', 'false');
     await aclToggle.click();
     await expect(aclToggle).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByText('fs.acl.deny_delete_enable')).toBeVisible();
+    // Policy deletion MUST stay disabled while NTFS DENY Delete is active
+    await expect(deletePolicyButton).toBeDisabled();
 
     // 2. Submit Remove-Item inside RW-NoDelete -> MUST be blocked immediately
     await page.locator('#cmd-guard-dialect').selectOption('powershell');
@@ -39,19 +44,40 @@ test.describe('Shell AST Command Guard, HITL Queue & NTFS ACL UI', () => {
     await expect(assessment).toContainText('Zablokowane');
     await expect(assessment).toContainText('rw_no_delete_blocks_delete');
 
-    // 3. Submit high-risk network command -> queued for HITL approval, then approved in UI
+    // 3. Submit high-risk network command WITH workingDir -> HITL item displays workingDir
     await page.locator('#cmd-guard-dialect').selectOption('bash');
     await page.locator('#cmd-guard-input').fill('curl https://api.example.com/v1');
     await page.getByRole('button', { name: 'Oceń i wyślij' }).click();
 
     await expect(assessment).toContainText('Wymaga HITL');
     await expect(page.getByText('Oczekujące HITL: 1')).toBeVisible();
+    await expect(page.getByText('Katalog roboczy: C:\\Work\\SafeRepo')).toBeVisible();
+
+    // Submit a second HITL command with NO workingDir -> displays explicit unspecified marker
+    await page.locator('#cmd-guard-cwd').fill('');
+    await page.locator('#cmd-guard-input').fill('curl https://api.example.com/v2');
+    await page.getByRole('button', { name: 'Oceń i wyślij' }).click();
+    await expect(page.getByText('Katalog roboczy: (nie określono)')).toBeVisible();
 
     await page
       .getByRole('button', { name: 'Zatwierdź polecenie curl https://api.example.com/v1' })
       .click();
-    await expect(page.getByText('Oczekujące HITL: 0')).toBeVisible();
+    await expect(page.getByText('Oczekujące HITL: 1')).toBeVisible();
     await expect(page.getByText('Zatwierdzone')).toBeVisible();
     await expect(page.getByText('command.hitl_approve')).toBeVisible();
+
+    // 4. Switching policy to Full while NTFS ACL is active MUST keep the disable button visible!
+    await page
+      .getByRole('combobox', { name: 'Zmień poziom dostępu dla C:\\Work\\SafeRepo' })
+      .selectOption('full');
+    await expect(aclToggle).toBeVisible();
+    await expect(aclToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(deletePolicyButton).toBeDisabled();
+
+    // Disabling NTFS ACL on the Full policy removes protection and re-enables policy deletion
+    await aclToggle.click();
+    await expect(aclToggle).toBeHidden();
+    await expect(deletePolicyButton).toBeEnabled();
+    await expect(page.getByText('fs.acl.deny_delete_disable')).toBeVisible();
   });
 });

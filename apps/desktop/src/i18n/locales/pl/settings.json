@@ -170,7 +170,8 @@
     },
     "ntfsAclToggleLabel": "Przełącz ochronę NTFS DENY Delete dla {{path}}",
     "ntfsAclEnable": "NTFS DENY Delete",
-    "ntfsAclActive": "NTFS ACL Aktywne"
+    "ntfsAclActive": "NTFS ACL Aktywne",
+    "ntfsAclDisableBeforeDelete": "Wyłącz ochronę NTFS DENY Delete przed usunięciem tej reguły folderu"
   },
   "commandGuard": {
     "sectionTitle": "Strażnik komend AST i kolejka HITL",
@@ -184,6 +185,8 @@
     "evaluateButton": "Oceń i wyślij",
     "hitlQueueTitle": "Kolejka zatwierdzania Human-in-the-Loop (HITL)",
     "emptyHitlQueue": "Brak oczekujących lub historycznych żądań HITL.",
+    "hitlWorkingDir": "Katalog roboczy: {{path}}",
+    "hitlWorkingDirUnspecified": "Katalog roboczy: (nie określono)",
     "approveButton": "Zatwierdź",
     "rejectButton": "Odrzuć",
     "approveAriaLabel": "Zatwierdź polecenie {{command}}",

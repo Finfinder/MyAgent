@@ -290,6 +290,11 @@ export function CommandGuardCard({ onGuardMutated }: CommandGuardCardProps = {})
                   <div className="break-all font-mono text-[11px] font-medium text-zinc-900 dark:text-zinc-100">
                     {req.command}
                   </div>
+                  <div className="break-all font-mono text-[10px] text-zinc-600 dark:text-zinc-400">
+                    {req.workingDir
+                      ? t('commandGuard.hitlWorkingDir', { path: req.workingDir })
+                      : t('commandGuard.hitlWorkingDirUnspecified')}
+                  </div>
                   {req.reasons.length > 0 && (
                     <div className="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
                       {req.reasons.join(' · ')}

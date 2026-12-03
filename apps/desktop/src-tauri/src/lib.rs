@@ -399,7 +399,13 @@ fn decide_hitl_approval(
     let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
     state
         .command_guard
-        .decide_hitl_approval(&mut conn, &approval_id, approved, decision_note.as_deref())
+        .decide_hitl_approval(
+            &mut conn,
+            &state.scrubber,
+            &approval_id,
+            approved,
+            decision_note.as_deref(),
+        )
         .map_err(|e| e.to_string())
 }
 

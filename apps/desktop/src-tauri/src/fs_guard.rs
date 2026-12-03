@@ -292,6 +292,27 @@ impl FsPolicyGuard {
     pub fn delete_policy(&self, conn: &mut Connection, id: &str) -> Result<(), FsGuardError> {
         let existing =
             load_policy_by_id(conn, id)?.ok_or_else(|| FsGuardError::NotFound(id.to_string()))?;
+        let managed_acl_active: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM fs_policy_ntfs_acls WHERE policy_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if managed_acl_active > 0 {
+            let _ = db::record_audit_log(
+                conn,
+                "user",
+                "fs.policy.delete",
+                Some(&existing.root_path),
+                "denied",
+                Some("ntfs_acl_active"),
+            );
+            return Err(FsGuardError::InvalidInput(
+                "Disable Windows NTFS DENY Delete protection before removing this folder policy"
+                    .to_string(),
+            ));
+        }
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM fs_policy_rules WHERE id = ?1", [id])?;
         db::record_audit_log(
@@ -498,6 +519,29 @@ impl FsPolicyGuard {
             }
         }
         Ok(best.map(|(_, p)| p))
+    }
+
+    /// Returns all validated persisted policies whose root is strictly inside `raw_path`
+    /// (i.e. `raw_path` is an ancestor of that nested policy root).
+    pub fn descendant_policies_for_path(
+        &self,
+        conn: &Connection,
+        raw_path: &Path,
+    ) -> Result<Vec<FsPolicyRule>, FsGuardError> {
+        let Ok((resolved_path, _)) = resolve_path_preserving_leaf(raw_path, true) else {
+            return Ok(Vec::new());
+        };
+        let policies = self.list_policies(conn)?;
+        let mut matches = Vec::new();
+        for policy in policies {
+            let Ok(valid_canon) = validate_persisted_policy_root(&policy) else {
+                continue;
+            };
+            if valid_canon != resolved_path && is_path_within(&valid_canon, &resolved_path) {
+                matches.push(policy);
+            }
+        }
+        Ok(matches)
     }
 
     /// Returns true if `raw_path` resolves inside `.myagent` or is an ancestor of `.myagent`.

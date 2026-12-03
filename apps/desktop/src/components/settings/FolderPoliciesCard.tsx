@@ -61,18 +61,16 @@ export function FolderPoliciesCard({ onPolicyMutated }: FolderPoliciesCardProps 
       setBackups(rawBackups.map((item) => ShadowBackupEntrySchema.parse(item)));
 
       const aclEntries = await Promise.all(
-        parsedPolicies
-          .filter((p) => p.tier !== 'full')
-          .map(async (p) => {
-            try {
-              const rawAcl = await invoke<NtfsAclStatus>('get_fs_policy_ntfs_deny_delete', {
-                policyId: p.id,
-              });
-              return [p.id, NtfsAclStatusSchema.parse(rawAcl)] as const;
-            } catch {
-              return null;
-            }
-          }),
+        parsedPolicies.map(async (p) => {
+          try {
+            const rawAcl = await invoke<NtfsAclStatus>('get_fs_policy_ntfs_deny_delete', {
+              policyId: p.id,
+            });
+            return [p.id, NtfsAclStatusSchema.parse(rawAcl)] as const;
+          } catch {
+            return null;
+          }
+        }),
       );
       const nextAcls: Record<string, NtfsAclStatus> = {};
       for (const pair of aclEntries) {
@@ -339,7 +337,7 @@ export function FolderPoliciesCard({ onPolicyMutated }: FolderPoliciesCardProps 
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {policy.tier !== 'full' && (
+                  {(policy.tier !== 'full' || aclStatuses[policy.id]?.denyDeleteActive) && (
                     <button
                       type="button"
                       disabled={busy}
@@ -375,7 +373,12 @@ export function FolderPoliciesCard({ onPolicyMutated }: FolderPoliciesCardProps 
                   </select>
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busy || Boolean(aclStatuses[policy.id]?.denyDeleteActive)}
+                    title={
+                      aclStatuses[policy.id]?.denyDeleteActive
+                        ? t('fsPolicies.ntfsAclDisableBeforeDelete')
+                        : undefined
+                    }
                     aria-label={t('fsPolicies.deletePolicyLabel', { path: policy.rootPath })}
                     onClick={() => void handleDeletePolicy(policy.id)}
                     className="rounded-md border border-red-300/60 bg-white p-1 text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:bg-zinc-950 dark:text-red-400 dark:hover:bg-red-950/40"

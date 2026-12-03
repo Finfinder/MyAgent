@@ -185,6 +185,13 @@ CREATE TABLE IF NOT EXISTS hitl_approvals (
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     decided_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS fs_policy_ntfs_acls (
+    policy_id TEXT PRIMARY KEY REFERENCES fs_policy_rules(id) ON DELETE RESTRICT,
+    user_sid TEXT NOT NULL,
+    managed_ace TEXT NOT NULL DEFAULT '(OI)(CI)(DENY)(DE,DC)',
+    enabled_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 "#;
 
 /// Opens the SQLite database in WAL mode and runs pending schema migrations.

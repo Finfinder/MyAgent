@@ -170,7 +170,8 @@
     },
     "ntfsAclToggleLabel": "Toggle NTFS DENY Delete protection for {{path}}",
     "ntfsAclEnable": "NTFS DENY Delete",
-    "ntfsAclActive": "NTFS ACL Active"
+    "ntfsAclActive": "NTFS ACL Active",
+    "ntfsAclDisableBeforeDelete": "Disable Windows NTFS DENY Delete protection before removing this folder rule"
   },
   "commandGuard": {
     "sectionTitle": "Shell AST Command Guard & HITL Queue",
@@ -184,6 +185,8 @@
     "evaluateButton": "Evaluate & Submit",
     "hitlQueueTitle": "Human-in-the-Loop (HITL) Approval Queue",
     "emptyHitlQueue": "No pending or historical HITL approval requests.",
+    "hitlWorkingDir": "Working dir: {{path}}",
+    "hitlWorkingDirUnspecified": "Working dir: (unspecified)",
     "approveButton": "Approve",
     "rejectButton": "Reject",
     "approveAriaLabel": "Approve command {{command}}",

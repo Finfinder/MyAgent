@@ -132,6 +132,12 @@ pub struct NtfsAclStatus {
     pub details: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsUserIdentity {
+    pub account_name: String,
+    pub sid: String,
+}
+
 // -----------------------------------------------------------------------------
 // Shell AST Representation & Lexer / Recursive-Descent Parser
 // -----------------------------------------------------------------------------
@@ -143,18 +149,25 @@ enum RedirectionKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct AstArg {
+    text: String,
+    was_quoted: bool,
+    has_shell_expansion: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct AstRedirection {
     kind: RedirectionKind,
-    target: Option<String>,
+    target: Option<AstArg>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AstCommand {
     /// Canonicalized command name (module/path prefixes stripped, backtick/backslash escapes resolved).
     command_name: String,
-    /// Raw command token before normalization (to detect dynamic `$var` or expression invocations).
+    /// Raw command token before normalization (used to scrub secrets before lowercasing & detect dynamic `$var`).
     raw_command_token: String,
-    args: Vec<String>,
+    args: Vec<AstArg>,
     redirections: Vec<AstRedirection>,
     /// True if invoked via PowerShell call operator `&` or `.` on a dynamic expression.
     dynamic_invocation: bool,
@@ -162,7 +175,11 @@ struct AstCommand {
 
 #[derive(Debug, Clone)]
 enum Token {
-    Word { text: String, was_quoted: bool },
+    Word {
+        text: String,
+        was_quoted: bool,
+        has_shell_expansion: bool,
+    },
     Separator,
     Pipe,
     RedirectTruncate,
@@ -175,6 +192,12 @@ struct AstParseOutput {
     syntax_error: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct CandidatePath {
+    raw: String,
+    has_shell_expansion: bool,
+}
+
 fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, String> {
     let chars: Vec<char> = input.chars().collect();
     let len = chars.len();
@@ -183,18 +206,22 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
     let mut cur_word = String::new();
     let mut cur_has_word = false;
     let mut cur_was_quoted = false;
+    let mut cur_has_expansion = false;
 
     let flush_word = |tokens: &mut Vec<Token>,
                       cur_word: &mut String,
                       cur_has_word: &mut bool,
-                      cur_was_quoted: &mut bool| {
+                      cur_was_quoted: &mut bool,
+                      cur_has_expansion: &mut bool| {
         if *cur_has_word {
             tokens.push(Token::Word {
                 text: std::mem::take(cur_word),
                 was_quoted: *cur_was_quoted,
+                has_shell_expansion: *cur_has_expansion,
             });
             *cur_has_word = false;
             *cur_was_quoted = false;
+            *cur_has_expansion = false;
         }
     };
 
@@ -216,6 +243,7 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
                 &mut cur_word,
                 &mut cur_has_word,
                 &mut cur_was_quoted,
+                &mut cur_has_expansion,
             );
             i += 1;
             continue;
@@ -228,6 +256,7 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
                 &mut cur_word,
                 &mut cur_has_word,
                 &mut cur_was_quoted,
+                &mut cur_has_expansion,
             );
             tokens.push(Token::Separator);
             i += 1;
@@ -241,6 +270,7 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
                 &mut cur_word,
                 &mut cur_has_word,
                 &mut cur_was_quoted,
+                &mut cur_has_expansion,
             );
             if i + 1 < len && chars[i + 1] == '&' {
                 tokens.push(Token::Separator);
@@ -258,6 +288,7 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
                 tokens.push(Token::Word {
                     text: "&".to_string(),
                     was_quoted: false,
+                    has_shell_expansion: false,
                 });
                 i += 1;
             } else {
@@ -275,6 +306,7 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
                 &mut cur_word,
                 &mut cur_has_word,
                 &mut cur_was_quoted,
+                &mut cur_has_expansion,
             );
             if i + 1 < len && chars[i + 1] == '|' {
                 tokens.push(Token::Separator);
@@ -292,12 +324,14 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
                 cur_word.clear();
                 cur_has_word = false;
                 cur_was_quoted = false;
+                cur_has_expansion = false;
             } else {
                 flush_word(
                     &mut tokens,
                     &mut cur_word,
                     &mut cur_has_word,
                     &mut cur_was_quoted,
+                    &mut cur_has_expansion,
                 );
             }
             if i + 1 < len && chars[i + 1] == '>' {
@@ -313,12 +347,42 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
             continue;
         }
 
-        // Command substitution `$(...)`
-        if ch == '$' && i + 1 < len && chars[i + 1] == '(' {
+        // Command substitution `$(...)` (PowerShell / Bash)
+        if ch == '$' && dialect != ShellDialect::Cmd && i + 1 < len && chars[i + 1] == '(' {
             let (inner, next_i) = read_balanced_group(&chars, i + 2, '(', ')', dialect)?;
             tokens.push(Token::Subshell(inner));
             i = next_i;
             continue;
+        }
+
+        // PowerShell scriptblocks `{ ... }` MUST be parsed recursively so
+        // `Get-ChildItem | Where-Object { Remove-Item notes.md }` is never treated as read-only!
+        if ch == '{' && dialect == ShellDialect::PowerShell {
+            flush_word(
+                &mut tokens,
+                &mut cur_word,
+                &mut cur_has_word,
+                &mut cur_was_quoted,
+                &mut cur_has_expansion,
+            );
+            let (inner, next_i) = read_balanced_group(&chars, i + 1, '{', '}', dialect)?;
+            tokens.push(Token::Subshell(inner));
+            i = next_i;
+            continue;
+        }
+        if ch == '}' && dialect == ShellDialect::PowerShell {
+            return Err("unexpected '}' in PowerShell scriptblock".to_string());
+        }
+
+        // Bash command groups `{ cmd; }` (standalone `{` or `}` token)
+        if dialect == ShellDialect::Bash && !cur_has_word && (ch == '{' || ch == '}') {
+            let next_is_sep =
+                i + 1 >= len || matches!(chars[i + 1], ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&');
+            if next_is_sep {
+                tokens.push(Token::Separator);
+                i += 1;
+                continue;
+            }
         }
 
         // Standalone subshell / grouping `(...)`
@@ -358,8 +422,9 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
             continue;
         }
 
-        // Single-quoted literal string
-        if ch == '\'' {
+        // Single-quoted literal string — ONLY in PowerShell and Bash!
+        // Cmd does NOT treat `'` as a quoting character (`echo ' & del notes.md & echo '` executes `del`).
+        if ch == '\'' && dialect != ShellDialect::Cmd {
             cur_has_word = true;
             cur_was_quoted = true;
             i += 1;
@@ -384,7 +449,7 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
             continue;
         }
 
-        // Double-quoted string (detecting embedded `$(...)` and Bash backtick substitutions!)
+        // Double-quoted string (detecting embedded `$(...)`, Bash backticks, and variable/wildcard expansion)
         if ch == '"' {
             cur_has_word = true;
             cur_was_quoted = true;
@@ -412,9 +477,10 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
                     i += 1;
                     continue;
                 }
-                if c == '$' && i + 1 < len && chars[i + 1] == '(' {
+                if c == '$' && dialect != ShellDialect::Cmd && i + 1 < len && chars[i + 1] == '(' {
                     let (inner, next_i) = read_balanced_group(&chars, i + 2, '(', ')', dialect)?;
                     tokens.push(Token::Subshell(inner));
+                    cur_has_expansion = true;
                     i = next_i;
                     continue;
                 }
@@ -435,12 +501,19 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
                         return Err("unterminated backtick inside double quotes".to_string());
                     }
                     tokens.push(Token::Subshell(inner));
+                    cur_has_expansion = true;
                     continue;
                 }
                 if c == '"' {
                     closed = true;
                     i += 1;
                     break;
+                }
+                // Detect unescaped shell variable/wildcard expansion inside double quotes
+                if (dialect != ShellDialect::Cmd && c == '$')
+                    || (dialect == ShellDialect::Cmd && matches!(c, '%' | '!' | '*' | '?'))
+                {
+                    cur_has_expansion = true;
                 }
                 cur_word.push(c);
                 i += 1;
@@ -456,7 +529,6 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
             if i + 1 < len {
                 let next = chars[i + 1];
                 if next == '\n' || next == '\r' {
-                    // Line continuation
                     i += 2;
                     continue;
                 }
@@ -485,6 +557,14 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
             continue;
         }
 
+        // Detect unquoted shell variable, tilde, or wildcard expansion
+        if (dialect != ShellDialect::Cmd && matches!(ch, '$' | '*' | '?' | '['))
+            || (dialect != ShellDialect::Cmd && ch == '~' && cur_word.is_empty())
+            || (dialect == ShellDialect::Cmd && matches!(ch, '%' | '!' | '*' | '?'))
+        {
+            cur_has_expansion = true;
+        }
+
         cur_has_word = true;
         cur_word.push(ch);
         i += 1;
@@ -495,6 +575,7 @@ fn tokenize_shell(input: &str, dialect: ShellDialect) -> Result<Vec<Token>, Stri
         &mut cur_word,
         &mut cur_has_word,
         &mut cur_was_quoted,
+        &mut cur_has_expansion,
     );
     Ok(tokens)
 }
@@ -552,7 +633,8 @@ fn read_balanced_group(
             continue;
         }
 
-        if ch == '\'' {
+        // Single quotes only quote in PowerShell and Bash, never in Cmd!
+        if ch == '\'' && dialect != ShellDialect::Cmd {
             in_single = true;
             out.push(ch);
             i += 1;
@@ -607,11 +689,11 @@ fn parse_ast(input: &str, dialect: ShellDialect, depth: usize) -> AstParseOutput
     let mut commands: Vec<AstCommand> = Vec::new();
     let mut syntax_error: Option<String> = None;
 
-    let mut cur_words: Vec<(String, bool)> = Vec::new();
+    let mut cur_words: Vec<AstArg> = Vec::new();
     let mut cur_redirs: Vec<AstRedirection> = Vec::new();
     let mut pending_redir: Option<RedirectionKind> = None;
 
-    let finalize_cmd = |words: &mut Vec<(String, bool)>,
+    let finalize_cmd = |words: &mut Vec<AstArg>,
                         redirs: &mut Vec<AstRedirection>,
                         commands: &mut Vec<AstCommand>| {
         if words.is_empty() && redirs.is_empty() {
@@ -625,8 +707,8 @@ fn parse_ast(input: &str, dialect: ShellDialect, depth: usize) -> AstParseOutput
         let mut start_idx = 0usize;
         if dialect == ShellDialect::Bash {
             while start_idx < drained.len() {
-                let (ref tok, quoted) = drained[start_idx];
-                if !quoted && is_env_assignment(tok) {
+                let tok = &drained[start_idx];
+                if !tok.was_quoted && is_env_assignment(&tok.text) {
                     start_idx += 1;
                 } else {
                     break;
@@ -649,7 +731,7 @@ fn parse_ast(input: &str, dialect: ShellDialect, depth: usize) -> AstParseOutput
 
         // Unwrap PowerShell call operator `&` or dot-sourcing `.`
         let mut dynamic_invocation = false;
-        let first_word = &drained[start_idx].0;
+        let first_word = &drained[start_idx].text;
         if dialect == ShellDialect::PowerShell && matches!(first_word.as_str(), "&" | ".") {
             start_idx += 1;
             if start_idx >= drained.len() {
@@ -662,18 +744,21 @@ fn parse_ast(input: &str, dialect: ShellDialect, depth: usize) -> AstParseOutput
                 });
                 return;
             }
-            let target = &drained[start_idx].0;
-            if target.starts_with('$') || target.contains('+') {
+            let target = &drained[start_idx];
+            if target.text.starts_with('$')
+                || target.text.contains('+')
+                || target.has_shell_expansion
+            {
                 dynamic_invocation = true;
             }
         }
 
-        // Unwrap `sudo`, `env`, `command`, `nohup`, `nice`, `time`, `xargs` wrappers
+        // Unwrap `sudo`, `env`, `command`, `nohup`, `time` wrappers
         while start_idx + 1 < drained.len() {
-            let norm = normalize_command_name(&drained[start_idx].0);
+            let norm = normalize_command_name(&drained[start_idx].text);
             if matches!(norm.as_str(), "sudo" | "env" | "command" | "nohup" | "time") {
                 start_idx += 1;
-                while start_idx < drained.len() && drained[start_idx].0.starts_with('-') {
+                while start_idx < drained.len() && drained[start_idx].text.starts_with('-') {
                     start_idx += 1;
                 }
             } else {
@@ -685,20 +770,16 @@ fn parse_ast(input: &str, dialect: ShellDialect, depth: usize) -> AstParseOutput
             return;
         }
 
-        let (raw_cmd, _) = drained.remove(start_idx);
-        let args: Vec<String> = drained
-            .into_iter()
-            .skip(start_idx)
-            .map(|(w, _)| w)
-            .collect();
-        if raw_cmd.starts_with('$') {
+        let raw_arg = drained.remove(start_idx);
+        let args: Vec<AstArg> = drained.into_iter().skip(start_idx).collect();
+        if raw_arg.text.starts_with('$') || raw_arg.has_shell_expansion {
             dynamic_invocation = true;
         }
-        let command_name = normalize_command_name(&raw_cmd);
+        let command_name = normalize_command_name(&raw_arg.text);
 
         commands.push(AstCommand {
             command_name,
-            raw_command_token: raw_cmd,
+            raw_command_token: raw_arg.text,
             args,
             redirections: drained_redirs,
             dynamic_invocation,
@@ -708,7 +789,6 @@ fn parse_ast(input: &str, dialect: ShellDialect, depth: usize) -> AstParseOutput
     for token in tokens {
         match token {
             Token::Subshell(inner) => {
-                // If this was part of `& (...)` in PowerShell, flag dynamic invocation if needed.
                 let nested = parse_ast(&inner, dialect, depth + 1);
                 if nested.syntax_error.is_some() && syntax_error.is_none() {
                     syntax_error = nested.syntax_error;
@@ -727,14 +807,23 @@ fn parse_ast(input: &str, dialect: ShellDialect, depth: usize) -> AstParseOutput
             Token::RedirectAppend => {
                 pending_redir = Some(RedirectionKind::Append);
             }
-            Token::Word { text, was_quoted } => {
+            Token::Word {
+                text,
+                was_quoted,
+                has_shell_expansion,
+            } => {
+                let arg = AstArg {
+                    text,
+                    was_quoted,
+                    has_shell_expansion,
+                };
                 if let Some(kind) = pending_redir.take() {
                     cur_redirs.push(AstRedirection {
                         kind,
-                        target: Some(text),
+                        target: Some(arg),
                     });
                 } else {
-                    cur_words.push((text, was_quoted));
+                    cur_words.push(arg);
                 }
             }
         }
@@ -797,10 +886,17 @@ fn extract_nested_shell_script(cmd: &AstCommand) -> Option<(ShellDialect, String
     match cmd.command_name.as_str() {
         "powershell" | "pwsh" => {
             for (idx, arg) in cmd.args.iter().enumerate() {
-                let lower = arg.to_ascii_lowercase();
+                let lower = arg.text.to_ascii_lowercase();
                 if matches!(lower.as_str(), "-c" | "-command" | "/c") {
-                    if let Some(script) = cmd.args.get(idx + 1) {
-                        return Some((ShellDialect::PowerShell, script.clone()));
+                    let rest: Vec<&str> = cmd
+                        .args
+                        .get(idx + 1..)?
+                        .iter()
+                        .map(|a| a.text.as_str())
+                        .collect();
+                    let joined = rest.join(" ");
+                    if !joined.is_empty() {
+                        return Some((ShellDialect::PowerShell, joined));
                     }
                 }
             }
@@ -808,9 +904,9 @@ fn extract_nested_shell_script(cmd: &AstCommand) -> Option<(ShellDialect, String
         }
         "bash" | "sh" | "zsh" => {
             for (idx, arg) in cmd.args.iter().enumerate() {
-                if arg == "-c" || arg == "-lc" {
+                if arg.text == "-c" || arg.text == "-lc" {
                     if let Some(script) = cmd.args.get(idx + 1) {
-                        return Some((ShellDialect::Bash, script.clone()));
+                        return Some((ShellDialect::Bash, script.text.clone()));
                     }
                 }
             }
@@ -818,11 +914,17 @@ fn extract_nested_shell_script(cmd: &AstCommand) -> Option<(ShellDialect, String
         }
         "cmd" => {
             for (idx, arg) in cmd.args.iter().enumerate() {
-                let lower = arg.to_ascii_lowercase();
+                let lower = arg.text.to_ascii_lowercase();
                 if matches!(lower.as_str(), "/c" | "/k") {
-                    let rest = cmd.args.get(idx + 1..)?.join(" ");
-                    if !rest.is_empty() {
-                        return Some((ShellDialect::Cmd, rest));
+                    let rest: Vec<&str> = cmd
+                        .args
+                        .get(idx + 1..)?
+                        .iter()
+                        .map(|a| a.text.as_str())
+                        .collect();
+                    let joined = rest.join(" ");
+                    if !joined.is_empty() {
+                        return Some((ShellDialect::Cmd, joined));
                     }
                 }
             }
@@ -830,6 +932,88 @@ fn extract_nested_shell_script(cmd: &AstCommand) -> Option<(ShellDialect, String
         }
         _ => None,
     }
+}
+
+/// Scrubs a raw token BEFORE lowercasing/normalization so case-sensitive vault secrets
+/// are always matched and redacted by `SecretScrubber`.
+fn scrub_token_for_output(
+    scrubber: &SecretScrubber,
+    raw: &str,
+    normalized_fallback: &str,
+) -> String {
+    let raw_scrub = scrubber.scrub(raw);
+    if raw_scrub.redaction_count > 0 {
+        raw_scrub.scrubbed_text
+    } else {
+        scrubber.scrub(normalized_fallback).scrubbed_text
+    }
+}
+
+fn extract_candidate_paths_from_arg(arg: &AstArg, dialect: ShellDialect) -> Vec<CandidatePath> {
+    let text = arg.text.as_str();
+    if text.is_empty() || text.contains("://") {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+
+    // 1. Plain operand (not starting with `-` or `/`), or Unix absolute path
+    let is_unix_path =
+        (dialect == ShellDialect::Bash && text.starts_with('/')) || looks_like_unix_path(text);
+    if (!text.starts_with('-') && !text.starts_with('/')) || is_unix_path {
+        out.push(CandidatePath {
+            raw: text.to_string(),
+            has_shell_expansion: arg.has_shell_expansion,
+        });
+        return out;
+    }
+
+    // 2. Option with `=` value (e.g. `--target-directory=/work/ro`, `-o=/work/ro/file`, `/out=C:\ro`)
+    if let Some((_, rhs)) = text.split_once('=') {
+        if !rhs.is_empty() && !rhs.contains("://") {
+            out.push(CandidatePath {
+                raw: rhs.to_string(),
+                has_shell_expansion: arg.has_shell_expansion,
+            });
+        }
+        return out;
+    }
+
+    // 3. PowerShell / Cmd option with `:` value (e.g. `-Path:C:\ro\file`, `/OUT:C:\ro\file`)
+    if let Some((_, rhs)) = text.split_once(':') {
+        if !rhs.is_empty() && !rhs.contains("://") {
+            out.push(CandidatePath {
+                raw: rhs.to_string(),
+                has_shell_expansion: arg.has_shell_expansion,
+            });
+        }
+        return out;
+    }
+
+    // 4. Glued short option with attached path value (e.g. `-o/work/ro/out`, `-t/work/ro`, `-C/work/ro`)
+    if text.starts_with('-') && !text.starts_with("--") && text.len() > 2 {
+        let mut chars = text.chars();
+        let _dash = chars.next();
+        let flag = chars.next().unwrap_or_default();
+        let rest = &text[2..];
+        let path_flag = matches!(
+            flag,
+            'o' | 'O' | 't' | 'T' | 'f' | 'd' | 'D' | 'C' | 'I' | 'W'
+        );
+        let looks_like_path = rest.contains('/')
+            || rest.contains('\\')
+            || rest.contains(':')
+            || rest.starts_with('.')
+            || rest.starts_with('~');
+        if (path_flag || looks_like_path) && !rest.contains("://") {
+            out.push(CandidatePath {
+                raw: rest.to_string(),
+                has_shell_expansion: arg.has_shell_expansion,
+            });
+        }
+    }
+
+    out
 }
 
 // -----------------------------------------------------------------------------
@@ -840,28 +1024,39 @@ struct ClassificationResult {
     risk: CommandRiskLevel,
     catastrophic: bool,
     has_delete_or_truncate: bool,
+    has_unbacked_overwrite_or_move: bool,
     has_overwrite_redirect: bool,
+    has_subtree_mutation: bool,
+    operates_on_cwd_subtree: bool,
     has_unknown_command: bool,
     reasons: Vec<String>,
     detected_commands: Vec<String>,
-    candidate_paths: Vec<String>,
+    candidate_paths: Vec<CandidatePath>,
 }
 
-fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
+fn classify_ast(
+    input: &str,
+    dialect: ShellDialect,
+    scrubber: &SecretScrubber,
+) -> ClassificationResult {
     let parsed = parse_ast(input, dialect, 0);
     let mut risk = CommandRiskLevel::Read;
     let mut catastrophic = false;
     let mut has_delete_or_truncate = false;
+    let mut has_unbacked_overwrite_or_move = false;
     let mut has_overwrite_redirect = false;
+    let mut has_subtree_mutation = false;
+    let mut operates_on_cwd_subtree = false;
     let mut has_unknown_command = false;
     let mut reasons: BTreeSet<String> = BTreeSet::new();
     let mut detected_commands: BTreeSet<String> = BTreeSet::new();
-    let mut candidate_paths: Vec<String> = Vec::new();
+    let mut candidate_paths: Vec<CandidatePath> = Vec::new();
 
     if let Some(err) = parsed.syntax_error {
         risk = CommandRiskLevel::Destructive;
         catastrophic = true;
-        reasons.insert(format!("unparseable_command:{err}"));
+        let safe_err = scrubber.scrub(&err).scrubbed_text;
+        reasons.insert(format!("unparseable_command:{safe_err}"));
     }
 
     if parsed.commands.is_empty() && reasons.is_empty() {
@@ -873,10 +1068,18 @@ fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
     if lower_input.contains("::delete(") || lower_input.contains("::delete (") {
         risk = CommandRiskLevel::Destructive;
         has_delete_or_truncate = true;
+        has_subtree_mutation = true;
         reasons.insert("dotnet_destructive_call:delete".to_string());
+    }
+    if lower_input.contains("::move(") || lower_input.contains("::move (") {
+        risk = CommandRiskLevel::Destructive;
+        has_unbacked_overwrite_or_move = true;
+        has_subtree_mutation = true;
+        reasons.insert("dotnet_destructive_call:move".to_string());
     }
     if lower_input.contains("::writeall") || lower_input.contains("::create(") {
         risk = risk.max(CommandRiskLevel::Write);
+        has_unbacked_overwrite_or_move = true;
         reasons.insert("dotnet_file_write".to_string());
     }
     if lower_input.contains("webclient") || lower_input.contains("httpclient") {
@@ -885,30 +1088,31 @@ fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
     }
 
     for cmd in &parsed.commands {
-        detected_commands.insert(cmd.command_name.clone());
+        let safe_cmd_name =
+            scrub_token_for_output(scrubber, &cmd.raw_command_token, &cmd.command_name);
+        detected_commands.insert(safe_cmd_name.clone());
 
-        // Collect potential filesystem path arguments & redirection targets for policy tier inspection
+        // Collect potential filesystem path arguments (including option-bound values) & redirection targets
         for arg in &cmd.args {
-            if ((!arg.starts_with('-') && !arg.starts_with('/')) || looks_like_unix_path(arg))
-                && !arg.is_empty()
-                && !arg.contains("://")
-            {
-                candidate_paths.push(arg.clone());
-            }
+            candidate_paths.extend(extract_candidate_paths_from_arg(arg, dialect));
         }
         for redir in &cmd.redirections {
             if let Some(ref target) = redir.target {
-                candidate_paths.push(target.clone());
+                candidate_paths.push(CandidatePath {
+                    raw: target.text.clone(),
+                    has_shell_expansion: target.has_shell_expansion,
+                });
             }
             match redir.kind {
                 RedirectionKind::Truncate => {
                     has_overwrite_redirect = true;
+                    has_unbacked_overwrite_or_move = true;
                     risk = risk.max(CommandRiskLevel::Write);
                     reasons.insert("redirect_overwrite_truncate".to_string());
                     // `: > file`, `"" > file`, `$null > file`, `echo -n > file` => truncate-to-zero!
                     if matches!(cmd.command_name.as_str(), ":" | "<redirect>" | "$null")
                         || (cmd.command_name == "echo"
-                            && cmd.args.iter().all(|a| a == "-n" || a.is_empty()))
+                            && cmd.args.iter().all(|a| a.text == "-n" || a.text.is_empty()))
                     {
                         risk = CommandRiskLevel::Destructive;
                         has_delete_or_truncate = true;
@@ -925,15 +1129,19 @@ fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
         if cmd.dynamic_invocation {
             risk = CommandRiskLevel::Destructive;
             has_delete_or_truncate = true;
-            reasons.insert(format!(
-                "dynamic_command_invocation:{}",
-                cmd.raw_command_token
-            ));
+            has_subtree_mutation = true;
+            let safe_raw = scrubber.scrub(&cmd.raw_command_token).scrubbed_text;
+            reasons.insert(format!("dynamic_command_invocation:{safe_raw}"));
             continue;
         }
 
         let name = cmd.command_name.as_str();
-        let lower_args: Vec<String> = cmd.args.iter().map(|a| a.to_ascii_lowercase()).collect();
+        let raw_args: Vec<&str> = cmd.args.iter().map(|a| a.text.as_str()).collect();
+        let lower_args: Vec<String> = cmd
+            .args
+            .iter()
+            .map(|a| a.text.to_ascii_lowercase())
+            .collect();
 
         // Check PowerShell -EncodedCommand / dynamic eval flags
         if matches!(name, "powershell" | "pwsh") {
@@ -946,25 +1154,27 @@ fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
                 risk = CommandRiskLevel::Destructive;
                 catastrophic = true;
                 has_delete_or_truncate = true;
+                has_subtree_mutation = true;
                 reasons.insert("encoded_powershell_command".to_string());
                 continue;
             }
-            // If -Command is given a dynamic variable (`$cmd`), fail closed.
             if lower_args
                 .windows(2)
                 .any(|w| matches!(w[0].as_str(), "-c" | "-command") && w[1].starts_with('$'))
             {
                 risk = CommandRiskLevel::Destructive;
                 has_delete_or_truncate = true;
+                has_subtree_mutation = true;
                 reasons.insert("dynamic_nested_shell".to_string());
                 continue;
             }
         }
 
         // Dynamic eval builtins
-        if matches!(name, "iex" | "invoke-expression" | "eval") {
+        if matches!(name, "iex" | "invoke-expression" | "eval" | "xargs") {
             risk = CommandRiskLevel::Destructive;
             has_delete_or_truncate = true;
+            has_subtree_mutation = true;
             reasons.insert(format!("dynamic_eval:{name}"));
             continue;
         }
@@ -993,6 +1203,7 @@ fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
             risk = CommandRiskLevel::Destructive;
             catastrophic = true;
             has_delete_or_truncate = true;
+            has_subtree_mutation = true;
             reasons.insert(format!("catastrophic_command:{name}"));
             continue;
         }
@@ -1019,6 +1230,10 @@ fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
         ) {
             risk = CommandRiskLevel::Destructive;
             has_delete_or_truncate = true;
+            has_subtree_mutation = true;
+            if cmd.args.is_empty() {
+                operates_on_cwd_subtree = true;
+            }
             reasons.insert(format!("destructive_command:{name}"));
             // Deleting filesystem root (`rm -rf /`, `del C:\`) is catastrophic!
             if lower_args
@@ -1031,27 +1246,124 @@ fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
             continue;
         }
 
-        // Context-sensitive commands: `git`, `find`, `icacls`, `vssadmin`, `wbadmin`, `cipher`, `python`/`node`
+        // Context-sensitive commands
         match name {
             "git" => {
                 classify_git_command(
+                    &raw_args,
                     &lower_args,
+                    scrubber,
                     &mut risk,
                     &mut has_delete_or_truncate,
+                    &mut has_unbacked_overwrite_or_move,
+                    &mut has_subtree_mutation,
+                    &mut operates_on_cwd_subtree,
                     &mut reasons,
                 );
                 continue;
             }
             "find" => {
+                if lower_args.iter().any(|a| {
+                    matches!(
+                        a.as_str(),
+                        "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir"
+                    )
+                }) {
+                    risk = CommandRiskLevel::Destructive;
+                    has_delete_or_truncate = true;
+                    has_subtree_mutation = true;
+                    operates_on_cwd_subtree = true;
+                    reasons.insert("destructive_find_action".to_string());
+                } else if lower_args
+                    .iter()
+                    .any(|a| matches!(a.as_str(), "-fprint" | "-fprint0" | "-fprintf" | "-fls"))
+                {
+                    risk = risk.max(CommandRiskLevel::Write);
+                    has_unbacked_overwrite_or_move = true;
+                    reasons.insert("write_find_output".to_string());
+                } else {
+                    reasons.insert("read_command:find".to_string());
+                }
+                continue;
+            }
+            "sort" => {
                 if lower_args
                     .iter()
-                    .any(|a| matches!(a.as_str(), "-delete" | "-exec" | "-execdir" | "-ok"))
+                    .any(|a| a.starts_with("--compress-program"))
                 {
                     risk = CommandRiskLevel::Destructive;
                     has_delete_or_truncate = true;
-                    reasons.insert("destructive_find_action".to_string());
+                    reasons.insert("destructive_sort_compress_program".to_string());
+                } else if sort_writes_output_file(&lower_args) {
+                    risk = risk.max(CommandRiskLevel::Write);
+                    has_unbacked_overwrite_or_move = true;
+                    has_delete_or_truncate = true;
+                    reasons.insert("write_command:sort_output".to_string());
                 } else {
-                    reasons.insert("read_command:find".to_string());
+                    reasons.insert("read_command:sort".to_string());
+                }
+                continue;
+            }
+            "uniq" => {
+                let positional_count = lower_args
+                    .iter()
+                    .filter(|a| !a.starts_with('-') || a.as_str() == "-")
+                    .count();
+                if positional_count >= 2 {
+                    risk = risk.max(CommandRiskLevel::Write);
+                    has_unbacked_overwrite_or_move = true;
+                    reasons.insert("write_command:uniq_output".to_string());
+                } else {
+                    reasons.insert("read_command:uniq".to_string());
+                }
+                continue;
+            }
+            "rustc" => {
+                if raw_args.len() == 1
+                    && matches!(raw_args[0], "--version" | "-V" | "--help" | "-h")
+                {
+                    reasons.insert("read_command:rustc".to_string());
+                } else {
+                    risk = risk.max(CommandRiskLevel::Write);
+                    has_unbacked_overwrite_or_move = true;
+                    reasons.insert("write_command:rustc".to_string());
+                }
+                continue;
+            }
+            "rg" => {
+                if lower_args
+                    .iter()
+                    .any(|a| a == "--pre" || a.starts_with("--pre="))
+                {
+                    risk = CommandRiskLevel::Destructive;
+                    has_delete_or_truncate = true;
+                    reasons.insert("destructive_rg_preprocessor".to_string());
+                } else {
+                    reasons.insert("read_command:rg".to_string());
+                }
+                continue;
+            }
+            "date" | "get-date" => {
+                if lower_args
+                    .iter()
+                    .any(|a| matches!(a.as_str(), "-s" | "--set") || a.starts_with("--set="))
+                {
+                    risk = risk.max(CommandRiskLevel::Write);
+                    reasons.insert(format!("write_command:{name}"));
+                } else {
+                    reasons.insert(format!("read_command:{name}"));
+                }
+                continue;
+            }
+            "hostname" => {
+                let sets_hostname = lower_args
+                    .iter()
+                    .any(|a| !a.starts_with('-') || matches!(a.as_str(), "-b" | "-f" | "--file"));
+                if sets_hostname {
+                    risk = risk.max(CommandRiskLevel::Write);
+                    reasons.insert("write_command:hostname".to_string());
+                } else {
+                    reasons.insert("read_command:hostname".to_string());
                 }
                 continue;
             }
@@ -1061,10 +1373,13 @@ fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
                         || a.starts_with("/remove")
                         || a.starts_with("/reset")
                         || a.starts_with("/grant")
+                        || a.starts_with("/setowner")
+                        || a.starts_with("/restore")
                 }) || name == "takeown"
                 {
                     risk = CommandRiskLevel::Destructive;
                     has_delete_or_truncate = true;
+                    has_subtree_mutation = true;
                     reasons.insert(format!("acl_modification:{name}"));
                 } else {
                     reasons.insert(format!("read_command:{name}"));
@@ -1093,22 +1408,49 @@ fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
                 }
                 continue;
             }
-            "python" | "python3" | "py" | "node" | "perl" | "ruby" => {
-                classify_inline_interpreter(
+            // Interpreters: FAIL CLOSED for all script / inline code execution whose effects
+            // cannot be statically verified (only single-arg version/help flags are Read).
+            "python" | "python3" | "py" | "node" | "deno" | "bun" | "perl" | "ruby" | "php"
+            | "lua" | "ts-node" | "tsx" | "java" | "awk" | "gawk" => {
+                classify_interpreter(
                     name,
-                    &cmd.args,
+                    &raw_args,
                     &mut risk,
                     &mut has_delete_or_truncate,
+                    &mut has_subtree_mutation,
                     &mut reasons,
                 );
                 continue;
             }
+            // Nested shells: if inline script was extracted, its AST commands are evaluated above.
+            // Otherwise (e.g. `bash script.sh`, `pwsh -File script.ps1`), FAIL CLOSED as Destructive!
             "powershell" | "pwsh" | "bash" | "sh" | "zsh" | "cmd" => {
-                // Nested script was already extracted and parsed above; if no script flag was passed, treat as write.
                 if extract_nested_shell_script(cmd).is_none() {
-                    risk = risk.max(CommandRiskLevel::Write);
-                    reasons.insert(format!("nested_shell:{name}"));
+                    if raw_args.len() == 1
+                        && matches!(raw_args[0], "--version" | "-v" | "-V" | "--help" | "-h")
+                    {
+                        reasons.insert(format!("read_command:{name}"));
+                    } else {
+                        risk = CommandRiskLevel::Destructive;
+                        has_delete_or_truncate = true;
+                        has_subtree_mutation = true;
+                        reasons.insert(format!("unverified_nested_shell:{name}"));
+                    }
                 }
+                continue;
+            }
+            // Package managers / build tools: `npm test`, `pnpm test/check`, `cargo test/check`
+            // execute project-controlled scripts/build.rs/proc-macros -> classify as Destructive!
+            "npm" | "pnpm" | "yarn" | "npx" | "pnpx" | "pip" | "pip3" | "uv" | "poetry"
+            | "cargo" | "make" | "cmake" | "gradle" | "mvn" | "msbuild" | "dotnet" => {
+                classify_package_or_build_tool(
+                    name,
+                    &lower_args,
+                    &mut risk,
+                    &mut has_delete_or_truncate,
+                    &mut has_subtree_mutation,
+                    &mut reasons,
+                );
                 continue;
             }
             _ => {}
@@ -1143,43 +1485,59 @@ fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
             continue;
         }
 
-        // Write / mutation commands
+        // Shell file copy / move / rename / overwrite commands that CANNOT preserve
+        // FsPolicyGuard's Shadow Backup, non-truncation, or same-tree containment guarantees!
         if matches!(
             name,
-            "set-content"
-                | "sc"
-                | "add-content"
-                | "ac"
-                | "out-file"
-                | "new-item"
-                | "ni"
-                | "copy-item"
+            "copy-item"
                 | "cp"
                 | "cpi"
+                | "copy"
+                | "xcopy"
+                | "robocopy"
                 | "move-item"
                 | "mv"
                 | "mi"
+                | "move"
                 | "rename-item"
                 | "rni"
-                | "mkdir"
-                | "md"
-                | "touch"
+                | "ren"
+                | "rename"
+                | "install"
+                | "set-content"
+                | "sc"
+                | "out-file"
                 | "tee"
-                | "sed"
-                | "chmod"
-                | "chown"
-                | "npm"
-                | "pnpm"
-                | "pip"
-                | "pip3"
-                | "cargo"
                 | "tar"
                 | "unzip"
                 | "expand-archive"
-                | "compress-archive"
+                | "patch"
         ) {
-            // Check for `Set-Content -Value ""` truncate-to-zero or `Out-File` overwrite
-            if matches!(name, "set-content" | "sc" | "out-file") {
+            risk = risk.max(CommandRiskLevel::Write);
+            let is_append_only_tee = name == "tee"
+                && lower_args
+                    .iter()
+                    .any(|a| matches!(a.as_str(), "-a" | "--append"));
+            let is_append_out_file =
+                name == "out-file" && lower_args.iter().any(|a| a == "-append");
+            if !is_append_only_tee && !is_append_out_file {
+                has_unbacked_overwrite_or_move = true;
+            }
+            if matches!(
+                name,
+                "move-item"
+                    | "mv"
+                    | "mi"
+                    | "move"
+                    | "rename-item"
+                    | "rni"
+                    | "ren"
+                    | "rename"
+                    | "robocopy"
+            ) {
+                has_subtree_mutation = true;
+            }
+            if matches!(name, "set-content" | "sc" | "out-file") && !is_append_out_file {
                 has_overwrite_redirect = true;
                 if lower_args
                     .windows(2)
@@ -1191,23 +1549,49 @@ fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
                     continue;
                 }
             }
-            if matches!(name, "npm" | "pnpm" | "pip" | "pip3" | "cargo")
-                && lower_args.first().is_some_and(|sub| {
-                    matches!(
-                        sub.as_str(),
-                        "--version" | "-v" | "list" | "ls" | "test" | "check"
-                    )
-                })
-            {
-                reasons.insert(format!("read_command:{name}"));
-            } else {
-                risk = risk.max(CommandRiskLevel::Write);
-                reasons.insert(format!("write_command:{name}"));
-            }
+            reasons.insert(format!("write_command:{name}"));
             continue;
         }
 
-        // Known safe read-only commands
+        // Other write / mutation commands
+        if matches!(
+            name,
+            "add-content"
+                | "ac"
+                | "new-item"
+                | "ni"
+                | "mkdir"
+                | "md"
+                | "touch"
+                | "sed"
+                | "chmod"
+                | "chown"
+                | "compress-archive"
+        ) {
+            risk = risk.max(CommandRiskLevel::Write);
+            if matches!(name, "new-item" | "ni")
+                && lower_args
+                    .iter()
+                    .any(|a| matches!(a.as_str(), "-force" | "-f"))
+            {
+                has_unbacked_overwrite_or_move = true;
+            }
+            if name == "sed"
+                && lower_args
+                    .iter()
+                    .any(|a| a == "-i" || a.starts_with("-i") || a.starts_with("--in-place"))
+            {
+                has_unbacked_overwrite_or_move = true;
+                has_delete_or_truncate = true;
+            }
+            if matches!(name, "chmod" | "chown") {
+                has_subtree_mutation = true;
+            }
+            reasons.insert(format!("write_command:{name}"));
+            continue;
+        }
+
+        // Known safe read-only commands (only commands that cannot mutate files via flags)
         if matches!(
             name,
             "get-childitem"
@@ -1223,12 +1607,10 @@ fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
                 | "select-string"
                 | "sls"
                 | "grep"
-                | "rg"
                 | "pwd"
                 | "get-location"
                 | "gl"
                 | "whoami"
-                | "hostname"
                 | "echo"
                 | "write-output"
                 | "write-host"
@@ -1243,17 +1625,12 @@ fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
                 | "select"
                 | "where-object"
                 | "sort-object"
-                | "sort"
-                | "uniq"
                 | "measure-object"
                 | "format-table"
                 | "ft"
                 | "format-list"
                 | "fl"
-                | "get-date"
-                | "date"
                 | "uname"
-                | "rustc"
                 | "<redirect>"
         ) {
             continue;
@@ -1262,50 +1639,115 @@ fn classify_ast(input: &str, dialect: ShellDialect) -> ClassificationResult {
         // Unknown command: fail-safe as Write + flag unknown so RO blocks it and higher tiers require HITL approval
         has_unknown_command = true;
         risk = risk.max(CommandRiskLevel::Write);
-        reasons.insert(format!("unknown_command:{name}"));
+        reasons.insert(format!("unknown_command:{safe_cmd_name}"));
     }
+
+    let scrubbed_reasons = reasons
+        .into_iter()
+        .map(|r| scrubber.scrub(&r).scrubbed_text)
+        .collect();
+    let scrubbed_detected = detected_commands
+        .into_iter()
+        .map(|c| scrubber.scrub(&c).scrubbed_text)
+        .collect();
 
     ClassificationResult {
         risk,
         catastrophic,
         has_delete_or_truncate,
+        has_unbacked_overwrite_or_move,
         has_overwrite_redirect,
+        has_subtree_mutation,
+        operates_on_cwd_subtree,
         has_unknown_command,
-        reasons: reasons.into_iter().collect(),
-        detected_commands: detected_commands.into_iter().collect(),
+        reasons: scrubbed_reasons,
+        detected_commands: scrubbed_detected,
         candidate_paths,
     }
 }
 
+fn sort_writes_output_file(lower_args: &[String]) -> bool {
+    lower_args.iter().any(|a| {
+        if a == "-o" || a == "--output" || a.starts_with("--output=") {
+            return true;
+        }
+        // Short option cluster containing `o` (e.g. `-oout.txt`, `-uo`, `-ro`)
+        if a.starts_with('-') && !a.starts_with("--") && a.len() >= 2 {
+            return a[1..].contains('o');
+        }
+        false
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn classify_git_command(
+    raw_args: &[&str],
     lower_args: &[String],
+    scrubber: &SecretScrubber,
     risk: &mut CommandRiskLevel,
     has_delete_or_truncate: &mut bool,
+    has_unbacked_overwrite_or_move: &mut bool,
+    has_subtree_mutation: &mut bool,
+    operates_on_cwd_subtree: &mut bool,
     reasons: &mut BTreeSet<String>,
 ) {
-    let sub = lower_args
-        .iter()
-        .find(|a| !a.starts_with('-'))
-        .map(String::as_str)
-        .unwrap_or("");
+    // Reject `-c` / `--config-env` overrides which can inject arbitrary shell commands
+    // via `core.pager`, `core.fsmonitor`, `core.sshCommand`, or aliases!
+    if lower_args.iter().any(|a| {
+        matches!(a.as_str(), "-c" | "--config-env")
+            || a.starts_with("--config-env=")
+            || (a.starts_with("-c") && a.len() > 2 && !a.starts_with("--"))
+    }) {
+        *risk = CommandRiskLevel::Destructive;
+        *has_delete_or_truncate = true;
+        *has_subtree_mutation = true;
+        reasons.insert("destructive_git:config_override".to_string());
+        return;
+    }
+
+    // Locate the git subcommand while skipping global flags that consume a value argument
+    let mut idx = 0usize;
+    while idx < lower_args.len() {
+        let a = lower_args[idx].as_str();
+        if matches!(a, "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace") {
+            idx += 2;
+            continue;
+        }
+        if a.starts_with('-') {
+            idx += 1;
+            continue;
+        }
+        break;
+    }
+
+    let sub = lower_args.get(idx).map(String::as_str).unwrap_or("");
+    let raw_sub = raw_args.get(idx).copied().unwrap_or("");
+    let sub_args = if idx < lower_args.len() {
+        &lower_args[idx + 1..]
+    } else {
+        &[]
+    };
 
     match sub {
         "clean" => {
-            if lower_args
-                .iter()
-                .any(|a| a == "--force" || (a.starts_with('-') && a.contains('f')))
-            {
+            if sub_args.iter().any(|a| {
+                a == "--force" || (a.starts_with('-') && !a.starts_with("--") && a.contains('f'))
+            }) {
                 *risk = CommandRiskLevel::Destructive;
                 *has_delete_or_truncate = true;
+                *has_subtree_mutation = true;
+                *operates_on_cwd_subtree = true;
                 reasons.insert("destructive_git:clean_force".to_string());
             } else {
                 *risk = (*risk).max(CommandRiskLevel::Read);
             }
         }
         "reset" => {
-            if lower_args.iter().any(|a| a == "--hard") {
+            if sub_args.iter().any(|a| a == "--hard") {
                 *risk = CommandRiskLevel::Destructive;
                 *has_delete_or_truncate = true;
+                *has_subtree_mutation = true;
+                *operates_on_cwd_subtree = true;
                 reasons.insert("destructive_git:reset_hard".to_string());
             } else {
                 *risk = (*risk).max(CommandRiskLevel::Write);
@@ -1315,13 +1757,16 @@ fn classify_git_command(
         "rm" => {
             *risk = CommandRiskLevel::Destructive;
             *has_delete_or_truncate = true;
+            *has_subtree_mutation = true;
             reasons.insert("destructive_git:rm".to_string());
         }
         "push" => {
-            if lower_args
-                .iter()
-                .any(|a| matches!(a.as_str(), "-f" | "--force" | "--force-with-lease"))
-            {
+            if sub_args.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "-f" | "--force" | "--force-with-lease" | "--delete"
+                )
+            }) {
                 *risk = CommandRiskLevel::Destructive;
                 reasons.insert("destructive_git:force_push".to_string());
             } else {
@@ -1334,85 +1779,231 @@ fn classify_git_command(
             reasons.insert(format!("network_git:{sub}"));
         }
         "branch" => {
-            if lower_args
-                .iter()
-                .any(|a| matches!(a.as_str(), "-d" | "-D" | "--delete"))
-            {
+            if sub_args.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "-d" | "-D" | "--delete" | "-M" | "-f" | "--force"
+                )
+            }) {
                 *risk = CommandRiskLevel::Destructive;
                 *has_delete_or_truncate = true;
                 reasons.insert("destructive_git:branch_delete".to_string());
+            } else if is_readonly_git_list_command(
+                sub_args,
+                &[
+                    "-l",
+                    "--list",
+                    "-a",
+                    "--all",
+                    "-r",
+                    "--remotes",
+                    "-v",
+                    "-vv",
+                    "--verbose",
+                    "--show-current",
+                    "--contains",
+                    "--no-contains",
+                    "--merged",
+                    "--no-merged",
+                    "--points-at",
+                    "--sort",
+                    "--format",
+                    "--color",
+                    "--no-color",
+                ],
+                &[
+                    "--contains",
+                    "--no-contains",
+                    "--merged",
+                    "--no-merged",
+                    "--points-at",
+                    "--sort",
+                    "--format",
+                ],
+                &["-l", "--list"],
+            ) {
+                // Pure read-only branch listing
+            } else {
+                *risk = (*risk).max(CommandRiskLevel::Write);
+                reasons.insert("write_git:branch_mutate".to_string());
+            }
+        }
+        "tag" => {
+            if sub_args
+                .iter()
+                .any(|a| matches!(a.as_str(), "-d" | "--delete" | "-f" | "--force"))
+            {
+                *risk = CommandRiskLevel::Destructive;
+                *has_delete_or_truncate = true;
+                reasons.insert("destructive_git:tag_delete".to_string());
+            } else if is_readonly_git_list_command(
+                sub_args,
+                &[
+                    "-l",
+                    "--list",
+                    "-n",
+                    "-v",
+                    "--verify",
+                    "--contains",
+                    "--no-contains",
+                    "--merged",
+                    "--no-merged",
+                    "--points-at",
+                    "--sort",
+                    "--format",
+                    "--color",
+                    "--no-color",
+                    "--column",
+                    "--no-column",
+                    "-i",
+                    "--ignore-case",
+                ],
+                &[
+                    "-n",
+                    "--contains",
+                    "--no-contains",
+                    "--merged",
+                    "--no-merged",
+                    "--points-at",
+                    "--sort",
+                    "--format",
+                ],
+                &["-l", "--list", "-v", "--verify"],
+            ) {
+                // Pure read-only tag listing / verification
+            } else {
+                *risk = (*risk).max(CommandRiskLevel::Write);
+                reasons.insert("write_git:tag_create".to_string());
             }
         }
         "checkout" | "restore" => {
-            if lower_args.iter().any(|a| a == "." || a == "--") {
+            if sub_args.iter().any(|a| a == "." || a == "--") {
                 *risk = CommandRiskLevel::Destructive;
                 *has_delete_or_truncate = true;
+                *has_subtree_mutation = true;
+                *operates_on_cwd_subtree = true;
                 reasons.insert(format!("destructive_git:{sub}_discard"));
             } else {
                 *risk = (*risk).max(CommandRiskLevel::Write);
+                *has_unbacked_overwrite_or_move = true;
                 reasons.insert(format!("write_git:{sub}"));
             }
         }
-        "status" | "log" | "diff" | "show" | "rev-parse" | "describe" | "tag" => {}
+        "diff" => {
+            if sub_args
+                .iter()
+                .any(|a| a == "--output" || a.starts_with("--output="))
+            {
+                *risk = (*risk).max(CommandRiskLevel::Write);
+                *has_unbacked_overwrite_or_move = true;
+                reasons.insert("write_git:diff_output".to_string());
+            }
+        }
+        "status" | "log" | "show" | "rev-parse" | "describe" | "" => {}
         _ => {
             *risk = (*risk).max(CommandRiskLevel::Write);
-            reasons.insert(format!("write_git:{sub}"));
+            let safe_sub = scrub_token_for_output(scrubber, raw_sub, sub);
+            reasons.insert(format!("write_git:{safe_sub}"));
         }
     }
 }
 
-fn classify_inline_interpreter(
+/// Returns true ONLY when all arguments to `git tag` / `git branch` are strictly read-only listing/verify forms.
+fn is_readonly_git_list_command(
+    sub_args: &[String],
+    allowed_flags: &[&str],
+    value_taking_flags: &[&str],
+    pattern_allowing_flags: &[&str],
+) -> bool {
+    if sub_args.is_empty() {
+        return true;
+    }
+    let allows_positional_patterns = sub_args
+        .iter()
+        .any(|a| pattern_allowing_flags.contains(&a.as_str()));
+
+    let mut i = 0usize;
+    while i < sub_args.len() {
+        let a = sub_args[i].as_str();
+        if a.starts_with('-') {
+            let flag_base = a.split_once('=').map(|(k, _)| k).unwrap_or(a);
+            if !allowed_flags.contains(&flag_base) {
+                return false;
+            }
+            if !a.contains('=') && value_taking_flags.contains(&flag_base) {
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        // Positional argument: allowed ONLY when explicit listing/verify flag was provided
+        if !allows_positional_patterns {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn classify_interpreter(
     name: &str,
-    args: &[String],
+    args: &[&str],
     risk: &mut CommandRiskLevel,
     has_delete_or_truncate: &mut bool,
+    has_subtree_mutation: &mut bool,
     reasons: &mut BTreeSet<String>,
 ) {
-    let mut inline_code: Option<&str> = None;
-    for (idx, arg) in args.iter().enumerate() {
-        if matches!(arg.as_str(), "-c" | "-e" | "--eval") {
-            inline_code = args.get(idx + 1).map(String::as_str);
-            break;
-        }
-    }
-
-    if let Some(code) = inline_code {
-        let lower = code.to_ascii_lowercase();
-        let destructive_patterns = [
-            "os.remove",
-            "os.unlink",
-            "os.rmdir",
-            "shutil.rmtree",
-            "path.unlink",
-            "fs.rm",
-            "rmsync",
-            "unlinksync",
-            "rmdirsync",
-            "unlink(",
-            "truncate(",
-            "rimraf",
-        ];
-        if destructive_patterns.iter().any(|pat| lower.contains(pat)) {
-            *risk = CommandRiskLevel::Destructive;
-            *has_delete_or_truncate = true;
-            reasons.insert(format!("destructive_inline_script:{name}"));
-        } else {
-            *risk = (*risk).max(CommandRiskLevel::Write);
-            reasons.insert(format!("inline_script:{name}"));
-        }
-    } else if args
-        .first()
-        .is_some_and(|a| matches!(a.as_str(), "--version" | "-V" | "-v"))
-    {
+    if args.len() == 1 && matches!(args[0], "--version" | "-V" | "-v" | "--help" | "-h") {
         reasons.insert(format!("read_command:{name}"));
     } else {
-        *risk = (*risk).max(CommandRiskLevel::Write);
-        reasons.insert(format!("script_execution:{name}"));
+        // Fail closed: arbitrary interpreter code (inline `-c`/`-e`, script files, or `-m`)
+        // can delete, truncate, exfiltrate, or bypass filesystem policies.
+        *risk = CommandRiskLevel::Destructive;
+        *has_delete_or_truncate = true;
+        *has_subtree_mutation = true;
+        reasons.insert(format!("unverified_interpreter_execution:{name}"));
+    }
+}
+
+fn classify_package_or_build_tool(
+    name: &str,
+    lower_args: &[String],
+    risk: &mut CommandRiskLevel,
+    has_delete_or_truncate: &mut bool,
+    has_subtree_mutation: &mut bool,
+    reasons: &mut BTreeSet<String>,
+) {
+    let is_pure_version_or_help = lower_args.len() == 1
+        && matches!(
+            lower_args[0].as_str(),
+            "--version" | "-v" | "-V" | "--help" | "-h"
+        );
+    let is_readonly_inventory = matches!(name, "npm" | "pnpm" | "yarn" | "pip" | "pip3" | "cargo")
+        && lower_args.first().is_some_and(|sub| {
+            matches!(
+                sub.as_str(),
+                "list" | "ls" | "outdated" | "why" | "tree" | "metadata"
+            )
+        })
+        && !lower_args
+            .iter()
+            .any(|a| a.contains("exec") || a.contains("script"));
+
+    if is_pure_version_or_help || is_readonly_inventory {
+        reasons.insert(format!("read_command:{name}"));
+    } else {
+        // `npm test`, `pnpm test/check`, `cargo test/check`, `build`, `run`, `install`, etc.
+        // can execute arbitrary project-controlled scripts (`package.json`, `build.rs`, proc-macros).
+        *risk = CommandRiskLevel::Destructive;
+        *has_delete_or_truncate = true;
+        *has_subtree_mutation = true;
+        reasons.insert(format!("script_or_build_execution:{name}"));
     }
 }
 
 fn looks_like_unix_path(arg: &str) -> bool {
-    arg.starts_with('/') && arg.len() > 1 && arg.contains('/')
+    arg.starts_with('/') && arg.len() > 2 && arg[1..].contains('/')
 }
 
 fn tier_strictness(tier: &str) -> u8 {
@@ -1425,11 +2016,174 @@ fn tier_strictness(tier: &str) -> u8 {
 }
 
 fn resolve_candidate_path(arg: &str, working_dir: Option<&Path>) -> Option<PathBuf> {
-    let p = Path::new(arg);
+    // Best-effort expansion of common home-dir prefixes (`~`, `$HOME`, `${HOME}`, `%USERPROFILE%`, `$env:USERPROFILE`)
+    // so policy inspection catches direct hits even while `has_shell_expansion` still fails closed on mutations.
+    let expanded = expand_known_home_prefix(arg);
+    let p = Path::new(&expanded);
     if p.is_absolute() {
         return Some(p.to_path_buf());
     }
     working_dir.map(|cwd| cwd.join(p))
+}
+
+fn expand_known_home_prefix(arg: &str) -> String {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .ok();
+    let Some(home_dir) = home else {
+        return arg.to_string();
+    };
+    for prefix in [
+        "~/",
+        "~\\",
+        "$HOME/",
+        "$HOME\\",
+        "${HOME}/",
+        "${HOME}\\",
+        "$env:USERPROFILE/",
+        "$env:USERPROFILE\\",
+        "%USERPROFILE%/",
+        "%USERPROFILE%\\",
+    ] {
+        if let Some(rest) = arg.strip_prefix(prefix) {
+            return Path::new(&home_dir).join(rest).display().to_string();
+        }
+    }
+    if matches!(
+        arg,
+        "~" | "$HOME" | "${HOME}" | "$env:USERPROFILE" | "%USERPROFILE%"
+    ) {
+        return home_dir;
+    }
+    arg.to_string()
+}
+
+// -----------------------------------------------------------------------------
+// Windows NTFS ACL Parsing & Scoped App-Owned ACE Management
+// -----------------------------------------------------------------------------
+
+/// Parses `whoami /user /fo csv /nh` output (`"DOMAIN\User","S-1-5-21-..."`) into `(account_name, sid)`.
+pub fn parse_whoami_csv(output: &str) -> Result<WindowsUserIdentity, CommandGuardError> {
+    let line = output
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .ok_or_else(|| {
+            CommandGuardError::AclFailed("empty output from whoami /user".to_string())
+        })?;
+    let (raw_account, raw_sid) = line.rsplit_once(',').ok_or_else(|| {
+        CommandGuardError::AclFailed("failed to parse whoami CSV output".to_string())
+    })?;
+    let account_name = raw_account.trim().trim_matches('"').to_string();
+    let sid = raw_sid.trim().trim_matches('"').to_string();
+    if account_name.is_empty() || !sid.starts_with("S-1-") {
+        return Err(CommandGuardError::AclFailed(
+            "invalid user identity returned by whoami".to_string(),
+        ));
+    }
+    Ok(WindowsUserIdentity { account_name, sid })
+}
+
+/// Strictly parses `icacls <path>` output and returns `true` ONLY when an explicit (non-inherited)
+/// `(OI)(CI)(DENY)(DE,DC)` ACE exists for the current user's SID or account name.
+pub fn is_user_deny_delete_ace_active(
+    icacls_output: &str,
+    root_path: &str,
+    identity: &WindowsUserIdentity,
+) -> bool {
+    let trimmed_root = root_path.trim_end_matches(['\\', '/']);
+    let lower_account = identity.account_name.to_ascii_lowercase();
+    let lower_sid = identity.sid.to_ascii_lowercase();
+    let lower_star_sid = format!("*{lower_sid}");
+
+    for (line_idx, raw_line) in icacls_output.lines().enumerate() {
+        let mut line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // First line in `icacls <path>` starts with `<path> <PRINCIPAL>:(...)`
+        if line_idx == 0 {
+            if let Some(rest) = strip_path_prefix_case_insensitive(line, trimmed_root) {
+                line = rest.trim_start();
+            } else if let Some(rest) = strip_path_prefix_case_insensitive(line, root_path) {
+                line = rest.trim_start();
+            }
+        }
+
+        // Extract `<PRINCIPAL>:<PERMS>` where `<PERMS>` begins with `(`
+        let Some(split_pos) = line.find(":(") else {
+            continue;
+        };
+        let mut principal = line[..split_pos].trim();
+        // If line 0 didn't match root_path verbatim (e.g. short vs long path), strip up to the last double-space or path separator before principal
+        if line_idx == 0 && principal.len() > identity.account_name.len() + 2 {
+            if let Some(idx) = principal.rfind("  ") {
+                principal = principal[idx..].trim();
+            } else if let Some(idx) = principal.to_ascii_lowercase().rfind(&lower_account) {
+                principal = &principal[idx..];
+            } else if let Some(idx) = principal.to_ascii_lowercase().rfind(&lower_star_sid) {
+                principal = &principal[idx..];
+            } else if let Some(idx) = principal.to_ascii_lowercase().rfind(&lower_sid) {
+                principal = &principal[idx..];
+            }
+        }
+
+        let perms_str = &line[split_pos + 1..];
+        let lower_principal = principal.to_ascii_lowercase();
+        let principal_matches = lower_principal == lower_account
+            || lower_principal == lower_sid
+            || lower_principal == lower_star_sid;
+        if !principal_matches {
+            continue;
+        }
+
+        let tokens = parse_icacls_perm_tokens(perms_str);
+        let is_explicit = !tokens.contains("I");
+        let is_deny = tokens.contains("DENY");
+        let has_inheritance = tokens.contains("OI") && tokens.contains("CI");
+        let has_delete_rights =
+            (tokens.contains("DE") || tokens.contains("D")) && tokens.contains("DC");
+
+        if is_explicit && is_deny && has_inheritance && has_delete_rights {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn strip_path_prefix_case_insensitive<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
+    if prefix.is_empty() || line.len() < prefix.len() {
+        return None;
+    }
+    let head = line.get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix) {
+        let rest = &line[prefix.len()..];
+        if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+            return Some(rest);
+        }
+    }
+    None
+}
+
+fn parse_icacls_perm_tokens(perms: &str) -> BTreeSet<String> {
+    let mut tokens = BTreeSet::new();
+    let mut rest = perms;
+    while let Some(open) = rest.find('(') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find(')') else {
+            break;
+        };
+        let group = &after_open[..close];
+        for part in group.split(',') {
+            let t = part.trim().to_ascii_uppercase();
+            if !t.is_empty() {
+                tokens.insert(t);
+            }
+        }
+        rest = &after_open[close + 1..];
+    }
+    tokens
 }
 
 // -----------------------------------------------------------------------------
@@ -1438,8 +2192,18 @@ fn resolve_candidate_path(arg: &str, working_dir: Option<&Path>) -> Option<PathB
 
 pub trait AclCommandRunner: Send + Sync {
     fn is_windows(&self) -> bool;
-    fn current_user_sid(&self) -> Result<String, CommandGuardError>;
-    fn run_icacls(&self, args: &[String]) -> Result<String, CommandGuardError>;
+    fn current_user_identity(&self) -> Result<WindowsUserIdentity, CommandGuardError>;
+    fn query_icacls(&self, path: &str) -> Result<String, CommandGuardError>;
+    fn add_deny_delete_ace(
+        &self,
+        path: &str,
+        identity: &WindowsUserIdentity,
+    ) -> Result<(), CommandGuardError>;
+    fn remove_deny_delete_ace(
+        &self,
+        path: &str,
+        identity: &WindowsUserIdentity,
+    ) -> Result<(), CommandGuardError>;
 }
 
 pub struct SystemAclRunner;
@@ -1449,27 +2213,16 @@ impl AclCommandRunner for SystemAclRunner {
         cfg!(target_os = "windows")
     }
 
-    fn current_user_sid(&self) -> Result<String, CommandGuardError> {
+    fn current_user_identity(&self) -> Result<WindowsUserIdentity, CommandGuardError> {
         #[cfg(target_os = "windows")]
         {
-            let out = run_tool_with_timeout(
+            let out = run_tool_with_timeout_and_env(
                 "whoami",
                 &["/user", "/fo", "csv", "/nh"],
+                &[],
                 std::time::Duration::from_secs(3),
             )?;
-            // Output format: `"DOMAIN\User","S-1-5-21-..."`
-            let sid = out
-                .trim()
-                .rsplit(',')
-                .next()
-                .map(|s| s.trim().trim_matches('"').to_string())
-                .filter(|s| s.starts_with("S-1-"))
-                .ok_or_else(|| {
-                    CommandGuardError::AclFailed(
-                        "failed to parse current user SID from whoami".to_string(),
-                    )
-                })?;
-            Ok(sid)
+            parse_whoami_csv(&out)
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -1479,26 +2232,99 @@ impl AclCommandRunner for SystemAclRunner {
         }
     }
 
-    fn run_icacls(&self, args: &[String]) -> Result<String, CommandGuardError> {
+    fn query_icacls(&self, path: &str) -> Result<String, CommandGuardError> {
         #[cfg(target_os = "windows")]
         {
-            let str_args: Vec<&str> = args.iter().map(String::as_str).collect();
-            run_tool_with_timeout("icacls", &str_args, std::time::Duration::from_secs(5))
+            run_tool_with_timeout_and_env("icacls", &[path], &[], std::time::Duration::from_secs(5))
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = args;
+            let _ = path;
             Err(CommandGuardError::AclFailed(
                 "icacls is only available on Windows".to_string(),
+            ))
+        }
+    }
+
+    fn add_deny_delete_ace(
+        &self,
+        path: &str,
+        identity: &WindowsUserIdentity,
+    ) -> Result<(), CommandGuardError> {
+        #[cfg(target_os = "windows")]
+        {
+            let ace = format!("*{}:(OI)(CI)(DE,DC)", identity.sid);
+            let _ = run_tool_with_timeout_and_env(
+                "icacls",
+                &[path, "/deny", &ace],
+                &[],
+                std::time::Duration::from_secs(5),
+            )?;
+            Ok(())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (path, identity);
+            Err(CommandGuardError::AclFailed(
+                "icacls is only available on Windows".to_string(),
+            ))
+        }
+    }
+
+    fn remove_deny_delete_ace(
+        &self,
+        path: &str,
+        identity: &WindowsUserIdentity,
+    ) -> Result<(), CommandGuardError> {
+        #[cfg(target_os = "windows")]
+        {
+            // Remove ONLY the exact app-owned `(OI)(CI)(DENY)(DE,DC)` ACE via .NET `RemoveAccessRuleSpecific`,
+            // preserving every unrelated user DENY ACE (e.g. DENY Read or DENY Write).
+            // Path and SID are passed via environment variables (never interpolated into script text).
+            let script = r#"
+$ErrorActionPreference = 'Stop'
+$p = $env:MYAGENT_ACL_PATH
+$sid = New-Object System.Security.Principal.SecurityIdentifier($env:MYAGENT_ACL_SID)
+$acl = Get-Acl -LiteralPath $p
+$rights = [System.Security.AccessControl.FileSystemRights]::Delete -bor [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles
+$inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+$rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, $rights, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Deny)
+[void]$acl.RemoveAccessRuleSpecific($rule)
+Set-Acl -LiteralPath $p -AclObject $acl
+"#;
+            let _ = run_tool_with_timeout_and_env(
+                "powershell.exe",
+                &[
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    script,
+                ],
+                &[
+                    ("MYAGENT_ACL_PATH", path),
+                    ("MYAGENT_ACL_SID", &identity.sid),
+                ],
+                std::time::Duration::from_secs(6),
+            )?;
+            Ok(())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (path, identity);
+            Err(CommandGuardError::AclFailed(
+                "Windows NTFS ACLs are only supported on Windows".to_string(),
             ))
         }
     }
 }
 
 #[cfg(target_os = "windows")]
-fn run_tool_with_timeout(
+fn run_tool_with_timeout_and_env(
     program: &str,
     args: &[&str],
+    envs: &[(&str, &str)],
     timeout: std::time::Duration,
 ) -> Result<String, CommandGuardError> {
     use std::io::Read;
@@ -1513,6 +2339,9 @@ fn run_tool_with_timeout(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
 
     let mut child = cmd
         .spawn()
@@ -1601,18 +2430,19 @@ impl CommandGuard {
         Self { acl_runner }
     }
 
-    /// Evaluates a shell command via the AST classifier against active `FsPolicyGuard` rules.
-    /// Does not enqueue a HITL request (use `submit_command` to enqueue and audit execution intent).
+    /// Evaluates a shell command through the AST parser and against active `FsPolicyGuard`
+    /// folder tiers (checking working directory, option-bound & positional path arguments,
+    /// shell expansions, `.myagent` ancestry, and protected descendant policy roots).
     pub fn evaluate_command(
         &self,
         conn: &Connection,
         fs_guard: &FsPolicyGuard,
         scrubber: &SecretScrubber,
-        dialect_str: &str,
+        dialect: &str,
         raw_command: &str,
         working_dir: Option<&str>,
     ) -> Result<CommandAssessment, CommandGuardError> {
-        let dialect = ShellDialect::parse(dialect_str)?;
+        let dialect = ShellDialect::parse(dialect)?;
         let trimmed_cmd = raw_command.trim();
         if trimmed_cmd.is_empty() {
             return Err(CommandGuardError::InvalidInput(
@@ -1620,44 +2450,71 @@ impl CommandGuard {
             ));
         }
 
-        let normalized_cwd = working_dir
+        let mut classification = classify_ast(trimmed_cmd, dialect, scrubber);
+        let raw_cwd = working_dir
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
-        let cwd_path = normalized_cwd.as_deref().map(Path::new);
+        let cwd_path = raw_cwd.as_deref().map(Path::new);
 
-        let mut classification = classify_ast(trimmed_cmd, dialect);
         let mut effective_tier: Option<String> = None;
         let mut touches_protected_data_dir = false;
+        let mut touches_protected_descendant = false;
+        let mut has_unresolved_dynamic_path = false;
 
-        // Inspect working directory policy tier
+        let mut elevate_tier = |tier: &str| {
+            let stricter = effective_tier
+                .as_deref()
+                .is_none_or(|cur| tier_strictness(tier) > tier_strictness(cur));
+            if stricter {
+                effective_tier = Some(tier.to_string());
+            }
+        };
+
+        // 1. Inspect working directory policy tier and CWD-wide subtree mutations
         if let Some(cwd) = cwd_path {
-            if fs_guard.is_protected_data_path(cwd, classification.has_delete_or_truncate) {
+            if fs_guard.is_protected_data_path(cwd, classification.operates_on_cwd_subtree) {
                 touches_protected_data_dir = true;
             }
             if let Some(policy) = fs_guard.effective_policy_for_path(conn, cwd)? {
-                effective_tier = Some(policy.tier);
+                elevate_tier(&policy.tier);
+            }
+            if classification.operates_on_cwd_subtree {
+                let descendants = fs_guard.descendant_policies_for_path(conn, cwd)?;
+                if !descendants.is_empty() {
+                    touches_protected_descendant = true;
+                    for d in &descendants {
+                        elevate_tier(&d.tier);
+                    }
+                }
             }
         }
 
-        // Inspect every path-like argument and redirection target so agents cannot escape
-        // a stricter policy (e.g. `RW-NoDelete`) by running from another working directory!
-        for raw_arg in &classification.candidate_paths {
-            if let Some(resolved_candidate) = resolve_candidate_path(raw_arg, cwd_path) {
+        // 2. Inspect every path-like operand, option-bound path, and redirection target
+        for candidate in &classification.candidate_paths {
+            if candidate.has_shell_expansion {
+                has_unresolved_dynamic_path = true;
+            }
+            if let Some(resolved_candidate) = resolve_candidate_path(&candidate.raw, cwd_path) {
                 if fs_guard.is_protected_data_path(
                     &resolved_candidate,
-                    classification.has_delete_or_truncate,
+                    classification.has_subtree_mutation || classification.has_delete_or_truncate,
                 ) {
                     touches_protected_data_dir = true;
                 }
                 if let Some(policy) =
                     fs_guard.effective_policy_for_path(conn, &resolved_candidate)?
                 {
-                    let stricter = effective_tier
-                        .as_deref()
-                        .is_none_or(|cur| tier_strictness(&policy.tier) > tier_strictness(cur));
-                    if stricter {
-                        effective_tier = Some(policy.tier);
+                    elevate_tier(&policy.tier);
+                }
+                if classification.has_subtree_mutation {
+                    let descendants =
+                        fs_guard.descendant_policies_for_path(conn, &resolved_candidate)?;
+                    if !descendants.is_empty() {
+                        touches_protected_descendant = true;
+                        for d in &descendants {
+                            elevate_tier(&d.tier);
+                        }
                     }
                 }
             }
@@ -1668,6 +2525,16 @@ impl CommandGuard {
             classification
                 .reasons
                 .push("protected_data_dir_blocked".to_string());
+            "block"
+        } else if touches_protected_descendant && classification.risk > CommandRiskLevel::Read {
+            classification
+                .reasons
+                .push("protected_descendant_policy_blocked".to_string());
+            "block"
+        } else if has_unresolved_dynamic_path && classification.risk > CommandRiskLevel::Read {
+            classification
+                .reasons
+                .push("unresolved_dynamic_path_in_mutation".to_string());
             "block"
         } else if classification.catastrophic {
             "block"
@@ -1691,8 +2558,14 @@ impl CommandGuard {
                             .reasons
                             .push("rw_no_delete_blocks_delete".to_string());
                         "block"
-                    } else if classification.risk == CommandRiskLevel::Network
+                    } else if classification.has_unbacked_overwrite_or_move
                         || classification.has_overwrite_redirect
+                    {
+                        classification.reasons.push(
+                            "rw_no_delete_blocks_unbacked_shell_overwrite_or_move".to_string(),
+                        );
+                        "block"
+                    } else if classification.risk == CommandRiskLevel::Network
                         || classification.has_unknown_command
                     {
                         "require_approval"
@@ -1721,18 +2594,29 @@ impl CommandGuard {
             }
         };
 
-        // Scrub any accidental plaintext secrets before returning or persisting command text!
+        // Scrub ALL returned and persisted text fields!
         let safe_command = scrubber.scrub(trimmed_cmd).scrubbed_text;
+        let safe_working_dir = raw_cwd.map(|d| scrubber.scrub(&d).scrubbed_text);
+        let safe_reasons: Vec<String> = classification
+            .reasons
+            .into_iter()
+            .map(|r| scrubber.scrub(&r).scrubbed_text)
+            .collect();
+        let safe_detected: Vec<String> = classification
+            .detected_commands
+            .into_iter()
+            .map(|c| scrubber.scrub(&c).scrubbed_text)
+            .collect();
 
         Ok(CommandAssessment {
             command: safe_command,
             dialect: dialect.as_str().to_string(),
-            working_dir: normalized_cwd,
+            working_dir: safe_working_dir,
             effective_policy_tier: effective_tier,
             risk_level: classification.risk.as_str().to_string(),
             decision: decision.to_string(),
-            reasons: classification.reasons,
-            detected_commands: classification.detected_commands,
+            reasons: safe_reasons,
+            detected_commands: safe_detected,
         })
     }
 
@@ -1752,7 +2636,7 @@ impl CommandGuard {
         let assessment =
             self.evaluate_command(conn, fs_guard, scrubber, dialect, raw_command, working_dir)?;
 
-        let details = format!(
+        let raw_details = format!(
             "dialect={};risk={};tier={};reasons={}",
             assessment.dialect,
             assessment.risk_level,
@@ -1762,6 +2646,7 @@ impl CommandGuard {
                 .unwrap_or("none"),
             assessment.reasons.join(",")
         );
+        let details = scrubber.scrub(&raw_details).scrubbed_text;
 
         let approval = match assessment.decision.as_str() {
             "block" => {
@@ -1865,10 +2750,12 @@ impl CommandGuard {
     }
 
     /// Approves or rejects a pending Human-in-the-Loop shell command request.
-    /// Rejects replay/modification of already-decided requests and logs the decision to `audit_logs`.
+    /// Rejects replay/modification of already-decided requests, scrubs any secrets from
+    /// `decision_note`, and logs the decision to immutable `audit_logs`.
     pub fn decide_hitl_approval(
         &self,
         conn: &mut Connection,
+        scrubber: &SecretScrubber,
         approval_id: &str,
         approved: bool,
         decision_note: Option<&str>,
@@ -1888,7 +2775,7 @@ impl CommandGuard {
         let normalized_note = decision_note
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
+            .map(|note| scrubber.scrub(note).scrubbed_text);
 
         let tx = conn.transaction()?;
         let affected = tx.execute(
@@ -1916,8 +2803,8 @@ impl CommandGuard {
             .ok_or_else(|| CommandGuardError::NotFound(approval_id.to_string()))
     }
 
-    /// Queries whether Windows NTFS ACL `DENY Delete` (`DE,DC`) is currently active on a policy folder
-    /// without holding `db_conn` across subprocess execution.
+    /// Queries whether Windows NTFS ACL `DENY Delete` (`(OI)(CI)(DENY)(DE,DC)`) is currently active
+    /// for the current user on a policy folder without holding `db_conn` across subprocess execution.
     pub fn get_ntfs_deny_delete_status_shared(
         &self,
         db_conn: &std::sync::Mutex<Connection>,
@@ -1942,17 +2829,27 @@ impl CommandGuard {
             });
         }
 
-        let output = self
-            .acl_runner
-            .run_icacls(std::slice::from_ref(&policy.root_path))?;
-        let active = output.contains("(DENY)") && (output.contains("DE") || output.contains("DC"));
+        let identity = self.acl_runner.current_user_identity()?;
+        let output = self.acl_runner.query_icacls(&policy.root_path)?;
+        let active = is_user_deny_delete_ace_active(&output, &policy.root_path, &identity);
+
+        // Reconcile stale DB tracking row if the ACE was externally removed from disk
+        if !active {
+            if let Ok(conn) = db_conn.lock() {
+                let _ = conn.execute(
+                    "DELETE FROM fs_policy_ntfs_acls WHERE policy_id = ?1",
+                    [&policy.id],
+                );
+            }
+        }
+
         Ok(NtfsAclStatus {
             supported: true,
             policy_id: policy.id,
             root_path: policy.root_path,
             deny_delete_active: active,
             details: if active {
-                "Windows NTFS DENY (DE,DC) ACE active".to_string()
+                "Windows NTFS DENY (OI)(CI)(DE,DC) ACE active".to_string()
             } else {
                 "No DENY Delete ACE configured".to_string()
             },
@@ -1960,7 +2857,11 @@ impl CommandGuard {
     }
 
     /// Enables or disables optional Windows NTFS ACL `DENY Delete` (`(OI)(CI)(DE,DC)`) on a
-    /// validated `RO` or `RW-NoDelete` policy folder without holding `db_conn` during `whoami`/`icacls`.
+    /// validated policy folder without holding `db_conn` during OS ACL tool execution.
+    /// - Enabling is only allowed for `RO` and `RW-NoDelete` tiers.
+    /// - Disabling is ALWAYS allowed regardless of current tier so switching to `Full` never traps
+    ///   the folder with a stuck ACE, and removes ONLY the app-owned `(OI)(CI)(DENY)(DE,DC)` ACE
+    ///   while preserving any unrelated user DENY ACEs.
     pub fn set_ntfs_deny_delete_shared(
         &self,
         db_conn: &std::sync::Mutex<Connection>,
@@ -1968,12 +2869,19 @@ impl CommandGuard {
         policy_id: &str,
         enabled: bool,
     ) -> Result<NtfsAclStatus, CommandGuardError> {
-        let policy = {
+        let (policy, tracked_sid) = {
             let conn = db_conn
                 .lock()
                 .map_err(|e| CommandGuardError::Database(e.to_string()))?;
             let (p, _) = fs_guard.get_validated_policy_by_id(&conn, policy_id)?;
-            p
+            let tracked: Option<String> = conn
+                .query_row(
+                    "SELECT user_sid FROM fs_policy_ntfs_acls WHERE policy_id = ?1",
+                    [&p.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            (p, tracked)
         };
 
         if enabled && policy.tier == "full" {
@@ -1993,19 +2901,70 @@ impl CommandGuard {
             });
         }
 
-        let sid = self.acl_runner.current_user_sid()?;
-        let principal = format!("*{sid}");
-        let args = if enabled {
-            vec![
-                policy.root_path.clone(),
-                "/deny".to_string(),
-                format!("{principal}:(OI)(CI)(DE,DC)"),
-            ]
-        } else {
-            vec![policy.root_path.clone(), "/remove:d".to_string(), principal]
-        };
+        let identity = self.acl_runner.current_user_identity()?;
 
-        self.acl_runner.run_icacls(&args)?;
+        if enabled {
+            let current_acl = self.acl_runner.query_icacls(&policy.root_path)?;
+            let already_present =
+                is_user_deny_delete_ace_active(&current_acl, &policy.root_path, &identity);
+
+            if !already_present {
+                self.acl_runner
+                    .add_deny_delete_ace(&policy.root_path, &identity)?;
+                let conn = db_conn
+                    .lock()
+                    .map_err(|e| CommandGuardError::Database(e.to_string()))?;
+                conn.execute(
+                    "INSERT INTO fs_policy_ntfs_acls (policy_id, user_sid)
+                     VALUES (?1, ?2)
+                     ON CONFLICT(policy_id) DO UPDATE SET user_sid = excluded.user_sid, enabled_at = datetime('now')",
+                    rusqlite::params![&policy.id, &identity.sid],
+                )?;
+            } else if tracked_sid.is_none() {
+                // Pre-existing user-configured ACE: report active without claiming ownership
+                // so disabling won't unexpectedly strip a pre-existing manual OS policy.
+                return Ok(NtfsAclStatus {
+                    supported: true,
+                    policy_id: policy.id,
+                    root_path: policy.root_path,
+                    deny_delete_active: true,
+                    details: "Pre-existing Windows NTFS DENY (OI)(CI)(DE,DC) ACE detected"
+                        .to_string(),
+                });
+            }
+        } else {
+            if tracked_sid.is_none() {
+                let current_acl = self.acl_runner.query_icacls(&policy.root_path)?;
+                if is_user_deny_delete_ace_active(&current_acl, &policy.root_path, &identity) {
+                    return Err(CommandGuardError::InvalidInput(
+                        "Cannot remove pre-existing NTFS DENY Delete ACE not created by MyAgent"
+                            .to_string(),
+                    ));
+                }
+                return Ok(NtfsAclStatus {
+                    supported: true,
+                    policy_id: policy.id,
+                    root_path: policy.root_path,
+                    deny_delete_active: false,
+                    details: "No managed DENY Delete ACE configured".to_string(),
+                });
+            }
+
+            let target_identity = WindowsUserIdentity {
+                account_name: identity.account_name.clone(),
+                sid: tracked_sid.unwrap_or_else(|| identity.sid.clone()),
+            };
+            self.acl_runner
+                .remove_deny_delete_ace(&policy.root_path, &target_identity)?;
+
+            let conn = db_conn
+                .lock()
+                .map_err(|e| CommandGuardError::Database(e.to_string()))?;
+            conn.execute(
+                "DELETE FROM fs_policy_ntfs_acls WHERE policy_id = ?1",
+                [&policy.id],
+            )?;
+        }
 
         let action = if enabled {
             "fs.acl.deny_delete_enable"
@@ -2032,74 +2991,7 @@ impl CommandGuard {
             details: if enabled {
                 "Applied Windows NTFS DENY (OI)(CI)(DE,DC) ACE".to_string()
             } else {
-                "Removed Windows NTFS DENY ACE".to_string()
-            },
-        })
-    }
-
-    #[cfg(test)]
-    pub fn set_ntfs_deny_delete(
-        &self,
-        conn: &Connection,
-        fs_guard: &FsPolicyGuard,
-        policy_id: &str,
-        enabled: bool,
-    ) -> Result<NtfsAclStatus, CommandGuardError> {
-        let (policy, _) = fs_guard.get_validated_policy_by_id(conn, policy_id)?;
-        if enabled && policy.tier == "full" {
-            return Err(CommandGuardError::InvalidInput(
-                "NTFS DENY Delete is only applicable to RO or RW-NoDelete policy folders"
-                    .to_string(),
-            ));
-        }
-
-        if !self.acl_runner.is_windows() {
-            return Ok(NtfsAclStatus {
-                supported: false,
-                policy_id: policy.id,
-                root_path: policy.root_path,
-                deny_delete_active: false,
-                details: "NTFS ACL enforcement is only available on Windows".to_string(),
-            });
-        }
-
-        let sid = self.acl_runner.current_user_sid()?;
-        let principal = format!("*{sid}");
-        let args = if enabled {
-            vec![
-                policy.root_path.clone(),
-                "/deny".to_string(),
-                format!("{principal}:(OI)(CI)(DE,DC)"),
-            ]
-        } else {
-            vec![policy.root_path.clone(), "/remove:d".to_string(), principal]
-        };
-
-        self.acl_runner.run_icacls(&args)?;
-
-        let action = if enabled {
-            "fs.acl.deny_delete_enable"
-        } else {
-            "fs.acl.deny_delete_disable"
-        };
-        db::record_audit_log(
-            conn,
-            "user",
-            action,
-            Some(&policy.root_path),
-            "ok",
-            Some(&policy.tier),
-        )?;
-
-        Ok(NtfsAclStatus {
-            supported: true,
-            policy_id: policy.id,
-            root_path: policy.root_path,
-            deny_delete_active: enabled,
-            details: if enabled {
-                "Applied Windows NTFS DENY (OI)(CI)(DE,DC) ACE".to_string()
-            } else {
-                "Removed Windows NTFS DENY ACE".to_string()
+                "Removed app-owned Windows NTFS DENY (OI)(CI)(DE,DC) ACE".to_string()
             },
         })
     }
@@ -2144,9 +3036,17 @@ mod tests {
     use std::fs;
     use std::sync::{Arc, Mutex};
 
+    #[derive(Debug, Clone)]
+    struct MockAceEntry {
+        principal: String,
+        perms: String,
+    }
+
     struct MockAclRunner {
         windows: bool,
-        calls: Arc<Mutex<Vec<Vec<String>>>>,
+        identity: WindowsUserIdentity,
+        aces: Arc<Mutex<Vec<MockAceEntry>>>,
+        ops: Arc<Mutex<Vec<String>>>,
     }
 
     impl AclCommandRunner for MockAclRunner {
@@ -2154,23 +3054,70 @@ mod tests {
             self.windows
         }
 
-        fn current_user_sid(&self) -> Result<String, CommandGuardError> {
-            Ok("S-1-5-21-1000-2000-3000-1001".to_string())
+        fn current_user_identity(&self) -> Result<WindowsUserIdentity, CommandGuardError> {
+            Ok(self.identity.clone())
         }
 
-        fn run_icacls(&self, args: &[String]) -> Result<String, CommandGuardError> {
-            self.calls.lock().unwrap().push(args.to_vec());
-            Ok("C:\\Work NT AUTHORITY\\USER:(OI)(CI)(DENY)(DE,DC)".to_string())
+        fn query_icacls(&self, path: &str) -> Result<String, CommandGuardError> {
+            self.ops.lock().unwrap().push(format!("query:{path}"));
+            let aces = self.aces.lock().unwrap();
+            let mut lines = Vec::new();
+            for (idx, ace) in aces.iter().enumerate() {
+                if idx == 0 {
+                    lines.push(format!("{path} {}:{}", ace.principal, ace.perms));
+                } else {
+                    lines.push(format!("          {}:{}", ace.principal, ace.perms));
+                }
+            }
+            if lines.is_empty() {
+                lines.push(format!("{path} NT AUTHORITY\\SYSTEM:(OI)(CI)(F)"));
+            }
+            Ok(lines.join("\r\n"))
+        }
+
+        fn add_deny_delete_ace(
+            &self,
+            path: &str,
+            identity: &WindowsUserIdentity,
+        ) -> Result<(), CommandGuardError> {
+            self.ops
+                .lock()
+                .unwrap()
+                .push(format!("add:{path}:*{}:(OI)(CI)(DE,DC)", identity.sid));
+            self.aces.lock().unwrap().push(MockAceEntry {
+                principal: identity.account_name.clone(),
+                perms: "(OI)(CI)(DENY)(DE,DC)".to_string(),
+            });
+            Ok(())
+        }
+
+        fn remove_deny_delete_ace(
+            &self,
+            path: &str,
+            identity: &WindowsUserIdentity,
+        ) -> Result<(), CommandGuardError> {
+            self.ops
+                .lock()
+                .unwrap()
+                .push(format!("remove_specific:{path}:{}", identity.sid));
+            let mut aces = self.aces.lock().unwrap();
+            // Removes ONLY the exact `(OI)(CI)(DENY)(DE,DC)` ACE for this user, leaving unrelated DENY ACEs intact!
+            aces.retain(|ace| {
+                !(ace.principal.eq_ignore_ascii_case(&identity.account_name)
+                    && ace.perms == "(OI)(CI)(DENY)(DE,DC)")
+            });
+            Ok(())
         }
     }
 
     struct TestEnv {
         base: PathBuf,
-        conn: Connection,
+        db_conn: Mutex<Connection>,
         fs_guard: FsPolicyGuard,
         scrubber: SecretScrubber,
         guard: CommandGuard,
-        acl_calls: Arc<Mutex<Vec<Vec<String>>>>,
+        acl_aces: Arc<Mutex<Vec<MockAceEntry>>>,
+        acl_ops: Arc<Mutex<Vec<String>>>,
     }
 
     impl TestEnv {
@@ -2182,18 +3129,25 @@ mod tests {
             let conn = db::init_database(&data_dir.join("myagent.db")).unwrap();
             let fs_guard = FsPolicyGuard::new(&data_dir).unwrap();
             let scrubber = SecretScrubber::new();
-            let acl_calls = Arc::new(Mutex::new(Vec::new()));
+            let acl_aces = Arc::new(Mutex::new(Vec::new()));
+            let acl_ops = Arc::new(Mutex::new(Vec::new()));
             let guard = CommandGuard::with_acl_runner(Box::new(MockAclRunner {
                 windows: true,
-                calls: Arc::clone(&acl_calls),
+                identity: WindowsUserIdentity {
+                    account_name: "DESKTOP\\Rafal".to_string(),
+                    sid: "S-1-5-21-1000-2000-3000-1001".to_string(),
+                },
+                aces: Arc::clone(&acl_aces),
+                ops: Arc::clone(&acl_ops),
             }));
             Self {
                 base,
-                conn,
+                db_conn: Mutex::new(conn),
                 fs_guard,
                 scrubber,
                 guard,
-                acl_calls,
+                acl_aces,
+                acl_ops,
             }
         }
     }
@@ -2205,66 +3159,112 @@ mod tests {
     }
 
     #[test]
-    fn classifies_powershell_and_bash_ast_risk_levels_including_obfuscation_and_subshells() {
-        let mut env = TestEnv::new("ast");
+    fn classifies_powershell_bash_and_cmd_ast_including_obfuscation_scriptblocks_and_interpreters()
+    {
+        let env = TestEnv::new("ast");
         let rw_dir = env.base.join("rw_workspace");
         let ro_dir = env.base.join("ro_docs");
+        let full_dir = env.base.join("full_work");
         fs::create_dir_all(&rw_dir).unwrap();
         fs::create_dir_all(&ro_dir).unwrap();
+        fs::create_dir_all(&full_dir).unwrap();
 
-        env.fs_guard
-            .upsert_policy(
-                &mut env.conn,
-                &rw_dir.display().to_string(),
-                "rw_no_delete",
-                true,
-                None,
-            )
-            .unwrap();
-        env.fs_guard
-            .upsert_policy(
-                &mut env.conn,
-                &ro_dir.display().to_string(),
-                "ro",
-                true,
-                None,
-            )
-            .unwrap();
+        {
+            let mut conn = env.db_conn.lock().unwrap();
+            env.fs_guard
+                .upsert_policy(
+                    &mut conn,
+                    &rw_dir.display().to_string(),
+                    "rw_no_delete",
+                    true,
+                    None,
+                )
+                .unwrap();
+            env.fs_guard
+                .upsert_policy(&mut conn, &ro_dir.display().to_string(), "ro", true, None)
+                .unwrap();
+            env.fs_guard
+                .upsert_policy(
+                    &mut conn,
+                    &full_dir.display().to_string(),
+                    "full",
+                    true,
+                    None,
+                )
+                .unwrap();
+        }
 
+        let conn = env.db_conn.lock().unwrap();
         let rw_str = rw_dir.display().to_string();
         let ro_str = ro_dir.display().to_string();
+        let full_str = full_dir.display().to_string();
 
-        // Read-only commands allowed in RO and RW-NoDelete
-        let read_eval = env
-            .guard
-            .evaluate_command(
-                &env.conn,
-                &env.fs_guard,
-                &env.scrubber,
+        // Read-only commands allowed in RO
+        for (dialect, cmd) in [
+            ("powershell", "Get-ChildItem | Select-Object Name"),
+            ("bash", "git tag -l 'v*'"),
+            ("bash", "git status"),
+            ("bash", "sort notes.md"),
+            ("bash", "rustc --version"),
+            ("bash", "python3 --version"),
+            ("bash", "npm --version"),
+        ] {
+            let eval = env
+                .guard
+                .evaluate_command(
+                    &conn,
+                    &env.fs_guard,
+                    &env.scrubber,
+                    dialect,
+                    cmd,
+                    Some(&ro_str),
+                )
+                .unwrap();
+            assert_eq!(
+                eval.risk_level, "read",
+                "expected read for `{cmd}`: {eval:?}"
+            );
+            assert_eq!(
+                eval.decision, "allow",
+                "expected allow in RO for `{cmd}`: {eval:?}"
+            );
+        }
+
+        // Write/mutation commands that MUST be blocked in RO (including option-bound mutations!)
+        for (dialect, cmd) in [
+            ("powershell", "New-Item -ItemType File test.txt"),
+            ("bash", "sort -o notes.md notes.md"),
+            ("bash", "rustc main.rs -o output"),
+            ("bash", "git tag release"),
+            ("bash", "git tag -d release"),
+            ("bash", "npm test"),
+            ("bash", "pnpm check"),
+            ("bash", "cargo test"),
+            ("bash", "cargo check"),
+            ("cmd", "echo ' & del notes.md & echo '"),
+            (
                 "powershell",
-                "Get-ChildItem | Select-Object Name",
-                Some(&ro_str),
-            )
-            .unwrap();
-        assert_eq!(read_eval.risk_level, "read");
-        assert_eq!(read_eval.decision, "allow");
+                "Get-ChildItem | Where-Object { Remove-Item notes.md }",
+            ),
+        ] {
+            let eval = env
+                .guard
+                .evaluate_command(
+                    &conn,
+                    &env.fs_guard,
+                    &env.scrubber,
+                    dialect,
+                    cmd,
+                    Some(&ro_str),
+                )
+                .unwrap();
+            assert_eq!(
+                eval.decision, "block",
+                "expected block in RO for [{dialect}] `{cmd}`, got {eval:?}"
+            );
+        }
 
-        // Write command blocked in RO
-        let ro_write = env
-            .guard
-            .evaluate_command(
-                &env.conn,
-                &env.fs_guard,
-                &env.scrubber,
-                "powershell",
-                "New-Item -ItemType File test.txt",
-                Some(&ro_str),
-            )
-            .unwrap();
-        assert_eq!(ro_write.risk_level, "write");
-        assert_eq!(ro_write.decision, "block");
-
-        // Destructive commands (plain, obfuscated with backticks, call operator, subshell, git clean -fd, .NET, nested cmd/bash)
+        // Destructive commands, obfuscation, interpreters, build scripts, and unbacked shell overwrite/move
         // MUST ALL be blocked under RW-NoDelete!
         for (dialect, cmd) in [
             ("powershell", "Remove-Item -Recurse -Force notes.md"),
@@ -2274,22 +3274,36 @@ mod tests {
                 "powershell",
                 "Microsoft.PowerShell.Management\\Remove-Item notes.md",
             ),
+            (
+                "powershell",
+                "Get-ChildItem | Where-Object { Remove-Item notes.md }",
+            ),
             ("powershell", "Clear-Content notes.md"),
             ("powershell", "[System.IO.File]::Delete('notes.md')"),
             ("powershell", "Format-Volume -DriveLetter D"),
             ("powershell", "git clean -fd"),
             ("powershell", "powershell -EncodedCommand ZABlAGwA"),
             ("powershell", "cmd /c del /f /q notes.md"),
+            ("cmd", "echo ' & del notes.md & echo '"),
             ("bash", "echo $(rm -rf notes.md)"),
             ("bash", "\\rm notes.md"),
             ("bash", "find . -name '*.tmp' -delete"),
             ("bash", ": > notes.md"),
             ("bash", "python3 -c \"import os; os.remove('notes.md')\""),
+            ("bash", "python3 -c \"open('notes.md','w').close()\""),
+            ("bash", "python3 script.py"),
+            ("bash", "npm test"),
+            ("bash", "pnpm test"),
+            ("bash", "cargo check"),
+            ("bash", "cp empty.txt notes.md"),
+            ("bash", "mv notes.md /outside/notes.md"),
+            ("bash", "git tag -d release"),
+            ("bash", "sort -o notes.md notes.md"),
         ] {
             let eval = env
                 .guard
                 .evaluate_command(
-                    &env.conn,
+                    &conn,
                     &env.fs_guard,
                     &env.scrubber,
                     dialect,
@@ -2298,22 +3312,39 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(
-                eval.risk_level, "destructive",
-                "expected destructive for [{dialect}] `{cmd}`, got {:?}",
-                eval
-            );
-            assert_eq!(
                 eval.decision, "block",
-                "expected block under RW-NoDelete for [{dialect}] `{cmd}`, got {:?}",
-                eval
+                "expected block under RW-NoDelete for [{dialect}] `{cmd}`, got {eval:?}"
             );
         }
 
-        // Cross-directory bypass: running from an unrelated dir targeting an RW-NoDelete file MUST STILL BE BLOCKED!
+        // Build/test scripts and interpreters under Full MUST require HITL approval (not auto-allow)
+        for cmd in ["npm test", "cargo test", "python3 script.py"] {
+            let eval = env
+                .guard
+                .evaluate_command(
+                    &conn,
+                    &env.fs_guard,
+                    &env.scrubber,
+                    "bash",
+                    cmd,
+                    Some(&full_str),
+                )
+                .unwrap();
+            assert_eq!(
+                eval.risk_level, "destructive",
+                "expected destructive for `{cmd}`"
+            );
+            assert_eq!(
+                eval.decision, "require_approval",
+                "expected HITL approval in Full for `{cmd}`, got {eval:?}"
+            );
+        }
+
+        // Cross-directory bypass via plain path AND via option-bound path (`--target-directory=...`)
         let cross_dir = env
             .guard
             .evaluate_command(
-                &env.conn,
+                &conn,
                 &env.fs_guard,
                 &env.scrubber,
                 "bash",
@@ -2326,28 +3357,178 @@ mod tests {
             Some("rw_no_delete")
         );
         assert_eq!(cross_dir.decision, "block");
+
+        let opt_bound = env
+            .guard
+            .evaluate_command(
+                &conn,
+                &env.fs_guard,
+                &env.scrubber,
+                "bash",
+                &format!("cp --target-directory=\"{}\" source.txt", ro_dir.display()),
+                Some(&full_str),
+            )
+            .unwrap();
+        assert_eq!(opt_bound.effective_policy_tier.as_deref(), Some("ro"));
+        assert_eq!(opt_bound.decision, "block");
+
+        // Shell-expanded mutation paths (`$HOME/...`, `~/...`, wildcards) MUST be blocked even from Full!
+        for cmd in [
+            "cp source.txt \"$HOME/ProtectedRO/file\"",
+            "cp source.txt ~/ProtectedRO/file",
+            "mv *.txt dest_dir",
+        ] {
+            let eval = env
+                .guard
+                .evaluate_command(
+                    &conn,
+                    &env.fs_guard,
+                    &env.scrubber,
+                    "bash",
+                    cmd,
+                    Some(&full_str),
+                )
+                .unwrap();
+            assert_eq!(
+                eval.decision, "block",
+                "expected unresolved dynamic path block for `{cmd}`, got {eval:?}"
+            );
+            assert!(eval
+                .reasons
+                .iter()
+                .any(|r| r == "unresolved_dynamic_path_in_mutation"));
+        }
     }
 
     #[test]
-    fn queues_high_risk_commands_for_hitl_approval_scrubs_secrets_and_audits_decisions() {
-        let mut env = TestEnv::new("hitl");
-        let full_dir = env.base.join("sandbox_full");
-        fs::create_dir_all(&full_dir).unwrap();
-        env.fs_guard
-            .upsert_policy(
-                &mut env.conn,
-                &full_dir.display().to_string(),
-                "full",
-                true,
-                None,
+    fn blocks_moves_and_deletes_targeting_ancestors_of_protected_descendant_policies() {
+        let env = TestEnv::new("descendants");
+        let work_root = env.base.join("work");
+        let project_dir = work_root.join("project");
+        let private_ro = project_dir.join("private");
+        fs::create_dir_all(&private_ro).unwrap();
+
+        {
+            let mut conn = env.db_conn.lock().unwrap();
+            env.fs_guard
+                .upsert_policy(
+                    &mut conn,
+                    &work_root.display().to_string(),
+                    "full",
+                    true,
+                    None,
+                )
+                .unwrap();
+            env.fs_guard
+                .upsert_policy(
+                    &mut conn,
+                    &private_ro.display().to_string(),
+                    "ro",
+                    true,
+                    None,
+                )
+                .unwrap();
+        }
+
+        let conn = env.db_conn.lock().unwrap();
+        let work_str = work_root.display().to_string();
+
+        // Moving `/work/project` (parent of RO `/work/project/private`) MUST be blocked!
+        let mv_eval = env
+            .guard
+            .evaluate_command(
+                &conn,
+                &env.fs_guard,
+                &env.scrubber,
+                "bash",
+                &format!(
+                    "mv \"{}\" \"{}\"",
+                    project_dir.display(),
+                    work_root.join("moved").display()
+                ),
+                Some(&work_str),
             )
             .unwrap();
+        assert_eq!(mv_eval.effective_policy_tier.as_deref(), Some("ro"));
+        assert_eq!(mv_eval.decision, "block");
+        assert!(mv_eval
+            .reasons
+            .iter()
+            .any(|r| r == "protected_descendant_policy_blocked"));
 
-        // Network command with an accidentally leaked API key -> queued for HITL with secret scrubbed!
+        // Deleting `/work/project` (parent of RO `/work/project/private`) MUST be blocked (NOT require_approval)!
+        let rm_eval = env
+            .guard
+            .evaluate_command(
+                &conn,
+                &env.fs_guard,
+                &env.scrubber,
+                "bash",
+                &format!("rm -rf \"{}\"", project_dir.display()),
+                Some(&work_str),
+            )
+            .unwrap();
+        assert_eq!(rm_eval.effective_policy_tier.as_deref(), Some("ro"));
+        assert_eq!(rm_eval.decision, "block");
+    }
+
+    #[test]
+    fn queues_high_risk_commands_for_hitl_approval_scrubs_all_fields_and_decision_notes() {
+        let env = TestEnv::new("hitl");
+        let full_dir = env.base.join("sandbox_full");
+        fs::create_dir_all(&full_dir).unwrap();
+        {
+            let mut conn = env.db_conn.lock().unwrap();
+            env.fs_guard
+                .upsert_policy(
+                    &mut conn,
+                    &full_dir.display().to_string(),
+                    "full",
+                    true,
+                    None,
+                )
+                .unwrap();
+        }
+
+        // Index a mixed-case vault secret to verify scrubbing happens BEFORE lowercasing/normalization!
+        let mixed_vault_secret = "VaultSecretMixedCase998877";
+        env.scrubber.set_vault_secrets(vec![(
+            "vault://entry-secret".to_string(),
+            zeroize::Zeroizing::new(mixed_vault_secret.to_string()),
+        )]);
+
+        let mut conn = env.db_conn.lock().unwrap();
+
+        // 1. Unknown command name & working_dir containing a mixed-case vault secret -> ALL fields scrubbed!
+        let leak_eval = env
+            .guard
+            .evaluate_command(
+                &conn,
+                &env.fs_guard,
+                &env.scrubber,
+                "bash",
+                &format!("{mixed_vault_secret} --flag"),
+                Some(&format!("C:\\tmp\\{mixed_vault_secret}")),
+            )
+            .unwrap();
+        assert!(!leak_eval.command.contains(mixed_vault_secret));
+        assert!(!leak_eval
+            .working_dir
+            .as_deref()
+            .unwrap_or("")
+            .contains(mixed_vault_secret));
+        assert!(leak_eval.detected_commands.iter().all(|c| !c
+            .to_ascii_lowercase()
+            .contains(&mixed_vault_secret.to_ascii_lowercase())));
+        assert!(leak_eval.reasons.iter().all(|r| !r
+            .to_ascii_lowercase()
+            .contains(&mixed_vault_secret.to_ascii_lowercase())));
+
+        // 2. Network command with an accidentally leaked API key -> queued for HITL with secret scrubbed!
         let sub = env
             .guard
             .submit_command(
-                &mut env.conn,
+                &mut conn,
                 &env.fs_guard,
                 &env.scrubber,
                 "agent-1",
@@ -2365,99 +3546,177 @@ mod tests {
 
         let pending = env
             .guard
-            .list_hitl_approvals(&env.conn, Some("pending"), 20)
+            .list_hitl_approvals(&conn, Some("pending"), 20)
             .unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, req.id);
 
-        // Approve the request
+        // 3. Approve with a plaintext secret pasted into decision_note -> MUST be scrubbed in DB & audit_logs!
         let approved = env
             .guard
-            .decide_hitl_approval(&mut env.conn, &req.id, true, Some("Verified endpoint"))
+            .decide_hitl_approval(
+                &mut conn,
+                &env.scrubber,
+                &req.id,
+                true,
+                Some("Verified with token sk-proj-999988887777666655554444"),
+            )
             .unwrap();
         assert_eq!(approved.status, "approved");
-        assert_eq!(approved.decision_note.as_deref(), Some("Verified endpoint"));
         assert!(approved.decided_at.is_some());
+        assert!(!approved
+            .decision_note
+            .as_deref()
+            .unwrap_or("")
+            .contains("sk-proj-99998888"));
 
         // Replaying a decision on an already-decided request MUST fail
         assert!(matches!(
             env.guard
-                .decide_hitl_approval(&mut env.conn, &req.id, false, None),
+                .decide_hitl_approval(&mut conn, &env.scrubber, &req.id, false, None),
             Err(CommandGuardError::AlreadyDecided(_))
         ));
 
-        // Verify both queued and approve events were recorded in immutable SQLite audit_logs
-        let logs = db::list_audit_logs(&env.conn, 20).unwrap();
+        // Verify both queued and approve events were recorded in immutable SQLite audit_logs with zero leaks
+        let logs = db::list_audit_logs(&conn, 20).unwrap();
         assert!(logs.iter().any(|l| l.action == "command.hitl_queued"));
         assert!(logs.iter().any(|l| l.action == "command.hitl_approve"));
-        assert!(logs.iter().all(|l| !l
-            .target
-            .as_deref()
-            .unwrap_or("")
-            .contains("sk-proj-1234567890")));
+        assert!(logs.iter().all(|l| {
+            !l.target.as_deref().unwrap_or("").contains("sk-proj-")
+                && !l.details.as_deref().unwrap_or("").contains("sk-proj-")
+        }));
     }
 
     #[test]
-    fn enforces_optional_windows_ntfs_acl_deny_delete_on_protected_folders() {
-        let mut env = TestEnv::new("ntfs_acl");
+    fn enforces_scoped_windows_ntfs_acl_parsing_unrelated_deny_preservation_and_delete_guard() {
+        let env = TestEnv::new("ntfs_acl");
         let rw_dir = env.base.join("protected_rw");
         let full_dir = env.base.join("unrestricted_full");
         fs::create_dir_all(&rw_dir).unwrap();
         fs::create_dir_all(&full_dir).unwrap();
 
-        let rw_policy = env
-            .fs_guard
-            .upsert_policy(
-                &mut env.conn,
-                &rw_dir.display().to_string(),
-                "rw_no_delete",
-                true,
-                None,
-            )
-            .unwrap();
-        let full_policy = env
-            .fs_guard
-            .upsert_policy(
-                &mut env.conn,
-                &full_dir.display().to_string(),
-                "full",
-                true,
-                None,
-            )
-            .unwrap();
+        let (rw_policy, full_policy) = {
+            let mut conn = env.db_conn.lock().unwrap();
+            let rw = env
+                .fs_guard
+                .upsert_policy(
+                    &mut conn,
+                    &rw_dir.display().to_string(),
+                    "rw_no_delete",
+                    true,
+                    None,
+                )
+                .unwrap();
+            let full = env
+                .fs_guard
+                .upsert_policy(
+                    &mut conn,
+                    &full_dir.display().to_string(),
+                    "full",
+                    true,
+                    None,
+                )
+                .unwrap();
+            (rw, full)
+        };
 
-        // Reject enabling DENY Delete on a Full-access folder
+        // 1. Pre-populate unrelated DENY ACEs (another user's DENY RD + current user's DENY RD):
+        //    `(DENY)` contains substring `"DE"`, so parser MUST NOT falsely report active Delete protection!
+        {
+            let mut aces = env.acl_aces.lock().unwrap();
+            aces.push(MockAceEntry {
+                principal: "DOMAIN\\OtherUser".to_string(),
+                perms: "(OI)(CI)(DENY)(RD)".to_string(),
+            });
+            aces.push(MockAceEntry {
+                principal: "DESKTOP\\Rafal".to_string(),
+                perms: "(OI)(CI)(DENY)(RD)".to_string(),
+            });
+        }
+
+        let initial_status = env
+            .guard
+            .get_ntfs_deny_delete_status_shared(&env.db_conn, &env.fs_guard, &rw_policy.id)
+            .unwrap();
+        assert!(
+            !initial_status.deny_delete_active,
+            "unrelated DENY(RD) ACE must NOT trigger false positive"
+        );
+
+        // 2. Reject enabling DENY Delete on a Full-access folder
         assert!(matches!(
-            env.guard
-                .set_ntfs_deny_delete(&env.conn, &env.fs_guard, &full_policy.id, true),
+            env.guard.set_ntfs_deny_delete_shared(
+                &env.db_conn,
+                &env.fs_guard,
+                &full_policy.id,
+                true
+            ),
             Err(CommandGuardError::InvalidInput(_))
         ));
 
-        // Enable DENY Delete on RW-NoDelete folder -> invokes icacls /deny *SID:(OI)(CI)(DE,DC)
+        // 3. Enable DENY Delete on RW-NoDelete folder
         let enabled = env
             .guard
-            .set_ntfs_deny_delete(&env.conn, &env.fs_guard, &rw_policy.id, true)
+            .set_ntfs_deny_delete_shared(&env.db_conn, &env.fs_guard, &rw_policy.id, true)
             .unwrap();
         assert!(enabled.supported);
         assert!(enabled.deny_delete_active);
 
-        // Disable DENY Delete -> invokes icacls /remove:d *SID
+        let active_status = env
+            .guard
+            .get_ntfs_deny_delete_status_shared(&env.db_conn, &env.fs_guard, &rw_policy.id)
+            .unwrap();
+        assert!(active_status.deny_delete_active);
+
+        // 4. Attempting to delete the policy while NTFS DENY Delete is active MUST be blocked!
+        {
+            let mut conn = env.db_conn.lock().unwrap();
+            assert!(matches!(
+                env.fs_guard.delete_policy(&mut conn, &rw_policy.id),
+                Err(FsGuardError::InvalidInput(_))
+            ));
+        }
+
+        // 5. Switching the policy tier to `full` MUST STILL allow disabling the active NTFS ACL!
+        {
+            let mut conn = env.db_conn.lock().unwrap();
+            env.fs_guard
+                .upsert_policy(&mut conn, &rw_dir.display().to_string(), "full", true, None)
+                .unwrap();
+        }
         let disabled = env
             .guard
-            .set_ntfs_deny_delete(&env.conn, &env.fs_guard, &rw_policy.id, false)
+            .set_ntfs_deny_delete_shared(&env.db_conn, &env.fs_guard, &rw_policy.id, false)
             .unwrap();
         assert!(!disabled.deny_delete_active);
 
-        let calls = env.acl_calls.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0][1], "/deny");
-        assert!(calls[0][2].ends_with(":(OI)(CI)(DE,DC)"));
-        assert_eq!(calls[1][1], "/remove:d");
+        // 6. Verify unrelated DENY(RD) ACEs were 100% preserved (only the app-owned DE,DC ACE was removed!)
+        {
+            let aces = env.acl_aces.lock().unwrap();
+            assert_eq!(aces.len(), 2);
+            assert!(aces
+                .iter()
+                .any(|a| a.principal == "DESKTOP\\Rafal" && a.perms == "(OI)(CI)(DENY)(RD)"));
+            assert!(aces
+                .iter()
+                .any(|a| a.principal == "DOMAIN\\OtherUser" && a.perms == "(OI)(CI)(DENY)(RD)"));
+        }
 
-        let logs = db::list_audit_logs(&env.conn, 20).unwrap();
-        assert!(logs.iter().any(|l| l.action == "fs.acl.deny_delete_enable"));
-        assert!(logs
-            .iter()
-            .any(|l| l.action == "fs.acl.deny_delete_disable"));
+        // 7. After disabling NTFS ACL, deleting the policy succeeds cleanly!
+        {
+            let mut conn = env.db_conn.lock().unwrap();
+            env.fs_guard
+                .delete_policy(&mut conn, &rw_policy.id)
+                .unwrap();
+            let logs = db::list_audit_logs(&conn, 20).unwrap();
+            assert!(logs.iter().any(|l| l.action == "fs.acl.deny_delete_enable"));
+            assert!(logs
+                .iter()
+                .any(|l| l.action == "fs.acl.deny_delete_disable"));
+        }
+
+        let ops = env.acl_ops.lock().unwrap();
+        assert!(ops.iter().any(|op| op.starts_with("add:")));
+        assert!(ops.iter().any(|op| op.starts_with("remove_specific:")));
     }
 }
