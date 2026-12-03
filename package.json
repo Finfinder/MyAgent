@@ -1,0 +1,26 @@
+{
+  "name": "myagent",
+  "private": true,
+  "version": "0.1.0",
+  "description": "MyAgent - Local-first AI & Autonomous Agent Workspace",
+  "packageManager": "pnpm@12.25.1",
+  "scripts": {
+    "dev": "pnpm --filter @myagent/shared build && pnpm --filter @myagent/engine build && pnpm --filter @myagent/desktop tauri dev",
+    "dev:ui": "pnpm --filter @myagent/desktop dev",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test && cargo test --manifest-path Cargo.toml",
+    "test:js": "pnpm -r test",
+    "test:rust": "cargo test --manifest-path Cargo.toml",
+    "lint": "eslint . && cargo clippy --manifest-path Cargo.toml --all-targets -- -D warnings",
+    "format": "prettier --write . && cargo fmt --manifest-path Cargo.toml",
+    "format:check": "prettier --check . && cargo fmt --manifest-path Cargo.toml -- --check",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "eslint": "^9.22.0",
+    "eslint-plugin-i18next": "^6.1.3",
+    "prettier": "^3.5.3",
+    "typescript-eslint": "^8.26.1"
+  }
+}
