@@ -8,7 +8,8 @@
     "none": "brak",
     "running": "działa",
     "stopped": "zatrzymany",
-    "healthy": "SPRAWNY"
+    "healthy": "SPRAWNY",
+    "degraded": "OGRANICZONY"
   },
   "diagnostics": {
     "dataDirectory": "Katalog danych",

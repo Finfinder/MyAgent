@@ -16,6 +16,11 @@ interface BootstrapInfo {
   sidecar: SidecarStatus;
 }
 
+interface ErrorState {
+  key: 'bootstrapFailed' | 'preferencesSaveFailed';
+  message: string;
+}
+
 const DEFAULT_PREFERENCES: LanguagePreferences = {
   uiLanguage: 'pl',
   aiLanguage: 'auto',
@@ -30,7 +35,8 @@ export function App() {
   const [info, setInfo] = useState<BootstrapInfo | null>(null);
   const [health, setHealth] = useState<EngineHealth | null>(null);
   const [preferences, setPreferences] = useState<LanguagePreferences>(DEFAULT_PREFERENCES);
-  const [error, setError] = useState<string | null>(null);
+  const [hydrated, setHydrated] = useState(() => !isTauriRuntime());
+  const [errorState, setErrorState] = useState<ErrorState | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -56,34 +62,48 @@ export function App() {
       } catch (err) {
         if (!active) return;
         const message = err instanceof Error ? err.message : String(err);
-        setError(t('errors:bootstrapFailed', { message }));
+        setErrorState({ key: 'bootstrapFailed', message });
+      } finally {
+        if (active) {
+          setHydrated(true);
+        }
       }
     };
     void load();
     return () => {
       active = false;
     };
-  }, [t]);
+  }, []);
 
   const handleUpdatePreferences = async (next: LanguagePreferences) => {
+    setErrorState(null);
+
+    if (isTauriRuntime()) {
+      try {
+        await invoke<LanguagePreferences>('set_language_preferences', { preferences: next });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setErrorState({ key: 'preferencesSaveFailed', message });
+        throw err;
+      }
+    }
+
     setPreferences(next);
     await setUiLanguage(next.uiLanguage);
-
-    if (!isTauriRuntime()) {
-      return;
-    }
-
-    try {
-      await invoke<LanguagePreferences>('set_language_preferences', { preferences: next });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setError(t('errors:preferencesSaveFailed', { message }));
-    }
   };
 
   const restartsLabel = info
     ? t('common:plurals.restarts', { count: info.sidecar.restartCount })
     : '';
+
+  const engineStatusLabel = health
+    ? health.status === 'ok'
+      ? t('common:status.healthy')
+      : t('common:status.degraded')
+    : '';
+
+  const engineStatusClass =
+    health?.status === 'degraded' ? 'mt-1 font-mono text-amber-400' : 'mt-1 font-mono text-emerald-400';
 
   return (
     <main className="flex min-h-screen flex-col items-center justify-center p-8">
@@ -100,13 +120,17 @@ export function App() {
           </span>
         </div>
 
-        {error && (
+        {errorState && (
           <div className="rounded-lg border border-red-900/60 bg-red-950/40 p-3 text-sm text-red-300">
-            {error}
+            {t(`errors:${errorState.key}`, { message: errorState.message })}
           </div>
         )}
 
-        <LanguageSettingsCard preferences={preferences} onUpdate={handleUpdatePreferences} />
+        <LanguageSettingsCard
+          preferences={preferences}
+          disabled={!hydrated}
+          onUpdate={handleUpdatePreferences}
+        />
 
         <div className="grid gap-3 text-sm">
           <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
@@ -146,10 +170,10 @@ export function App() {
             <div className="text-xs uppercase tracking-wider text-zinc-500">
               {t('common:diagnostics.engineRpcHealth')}
             </div>
-            <div className="mt-1 font-mono text-emerald-400">
+            <div className={engineStatusClass}>
               {health
                 ? t('common:diagnostics.engineSummary', {
-                    status: t('common:status.healthy'),
+                    status: engineStatusLabel,
                     version: health.version,
                     pid: health.pid,
                   })

@@ -45,8 +45,8 @@ fn set_language_preferences(
     state: State<'_, AppState>,
     preferences: LanguagePreferences,
 ) -> Result<LanguagePreferences, String> {
-    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
-    db::set_language_preferences(&conn, &preferences).map_err(|e| e.to_string())?;
+    let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    db::set_language_preferences(&mut conn, &preferences).map_err(|e| e.to_string())?;
     Ok(preferences)
 }
 

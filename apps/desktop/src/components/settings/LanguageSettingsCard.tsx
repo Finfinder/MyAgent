@@ -4,13 +4,20 @@ import type { AiResponseLanguage, LanguagePreferences, SupportedLanguage } from 
 
 interface LanguageSettingsCardProps {
   preferences: LanguagePreferences;
+  disabled?: boolean;
   onUpdate: (next: LanguagePreferences) => Promise<void>;
 }
 
-export function LanguageSettingsCard({ preferences, onUpdate }: LanguageSettingsCardProps) {
+export function LanguageSettingsCard({
+  preferences,
+  disabled = false,
+  onUpdate,
+}: LanguageSettingsCardProps) {
   const { t } = useTranslation('settings');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+
+  const isDisabled = disabled || saving;
 
   const handleUiLanguageChange = async (uiLanguage: SupportedLanguage) => {
     setSaving(true);
@@ -18,6 +25,8 @@ export function LanguageSettingsCard({ preferences, onUpdate }: LanguageSettings
     try {
       await onUpdate({ ...preferences, uiLanguage });
       setSavedNotice(true);
+    } catch {
+      setSavedNotice(false);
     } finally {
       setSaving(false);
     }
@@ -29,6 +38,8 @@ export function LanguageSettingsCard({ preferences, onUpdate }: LanguageSettings
     try {
       await onUpdate({ ...preferences, aiLanguage });
       setSavedNotice(true);
+    } catch {
+      setSavedNotice(false);
     } finally {
       setSaving(false);
     }
@@ -58,7 +69,7 @@ export function LanguageSettingsCard({ preferences, onUpdate }: LanguageSettings
           </label>
           <select
             id="ui-language-select"
-            disabled={saving}
+            disabled={isDisabled}
             value={preferences.uiLanguage}
             onChange={(e) => void handleUiLanguageChange(e.target.value as SupportedLanguage)}
             className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"
@@ -78,7 +89,7 @@ export function LanguageSettingsCard({ preferences, onUpdate }: LanguageSettings
           </label>
           <select
             id="ai-language-select"
-            disabled={saving}
+            disabled={isDisabled}
             value={preferences.aiLanguage}
             onChange={(e) => void handleAiLanguageChange(e.target.value as AiResponseLanguage)}
             className="mt-1.5 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 focus:border-indigo-500 focus:outline-none"

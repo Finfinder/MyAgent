@@ -104,9 +104,9 @@ pub fn get_language_preferences(conn: &Connection) -> Result<LanguagePreferences
     })
 }
 
-/// Validates and persists UI and AI language preferences in `app_preferences`.
+/// Validates and persists UI and AI language preferences atomically in `app_preferences`.
 pub fn set_language_preferences(
-    conn: &Connection,
+    conn: &mut Connection,
     prefs: &LanguagePreferences,
 ) -> Result<(), DbError> {
     if !matches!(prefs.ui_language.as_str(), "pl" | "en") {
@@ -122,16 +122,18 @@ pub fn set_language_preferences(
         )));
     }
 
-    conn.execute(
+    let tx = conn.transaction()?;
+    tx.execute(
         "INSERT INTO app_preferences (key, value, updated_at) VALUES ('ui_language', ?1, datetime('now'))
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
         [&prefs.ui_language],
     )?;
-    conn.execute(
+    tx.execute(
         "INSERT INTO app_preferences (key, value, updated_at) VALUES ('ai_language', ?1, datetime('now'))
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
         [&prefs.ai_language],
     )?;
+    tx.commit()?;
 
     Ok(())
 }
@@ -156,7 +158,7 @@ mod tests {
         drop(conn);
 
         // Re-opening must remain idempotent
-        let conn2 = init_database(&db_path).expect("second init should succeed");
+        let mut conn2 = init_database(&db_path).expect("second init should succeed");
         let count: i64 = conn2
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
                 row.get(0)
@@ -171,7 +173,7 @@ mod tests {
             ui_language: "en".to_string(),
             ai_language: "pl".to_string(),
         };
-        set_language_preferences(&conn2, &updated).expect("save preferences");
+        set_language_preferences(&mut conn2, &updated).expect("save preferences");
         let loaded = get_language_preferences(&conn2).expect("reload preferences");
         assert_eq!(loaded, updated);
 
@@ -179,7 +181,7 @@ mod tests {
             ui_language: "de".to_string(),
             ai_language: "auto".to_string(),
         };
-        assert!(set_language_preferences(&conn2, &invalid).is_err());
+        assert!(set_language_preferences(&mut conn2, &invalid).is_err());
 
         drop(conn2);
 
