@@ -185,6 +185,23 @@ export function HardwareSettingsCard({
                   : t('common:telemetry.unavailable')}
               </span>
             </div>
+            {telemetry?.cpuTemperatureSource && (
+              <div className="mt-1 flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
+                <span>{t('settings:hardware.cpuTempSourceLabel')}</span>
+                <span className="font-mono">
+                  {telemetry.cpuTemperatureSource === 'hwinfo' ||
+                  telemetry.cpuTemperatureSource === 'sysinfo' ||
+                  telemetry.cpuTemperatureSource === 'acpi-thermal-zone'
+                    ? t(`settings:hardware.cpuTempSources.${telemetry.cpuTemperatureSource}`)
+                    : telemetry.cpuTemperatureSource}
+                </span>
+              </div>
+            )}
+            {telemetry?.cpuTemperatureSource !== 'hwinfo' && (
+              <p className="mt-2 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                {t('settings:hardware.cpuTempHint')}
+              </p>
+            )}
           </div>
 
           {telemetry && telemetry.gpus.length > 0 ? (

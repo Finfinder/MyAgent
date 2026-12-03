@@ -16,6 +16,12 @@ const NVIDIA_SMI_TIMEOUT: Duration = Duration::from_millis(1500);
 #[cfg(target_os = "windows")]
 const FALLBACK_GPU_TIMEOUT: Duration = Duration::from_millis(2500);
 
+// HWiNFO64 Shared Memory v2 constants (#pragma pack(1))
+const HWINFO_SIGNATURE: u32 = 0x5369_5748; // "HWiS" in little-endian
+const HWINFO_HEADER_MIN_SIZE: usize = 44;
+const HWINFO_READING_TYPE_TEMP: u32 = 1;
+const HWINFO_READING_MIN_SIZE: usize = 292; // covers tReading(4)+sensorIdx(4)+id(4)+labelOrig(128)+labelUser(128)+unit(16)+value(8)
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuTelemetry {
@@ -32,6 +38,7 @@ pub struct GpuTelemetry {
 pub struct HardwareTelemetry {
     pub cpu_usage_percent: f32,
     pub cpu_temperature_celsius: Option<f32>,
+    pub cpu_temperature_source: Option<String>,
     pub ram_used_mb: f64,
     pub ram_total_mb: f64,
     pub gpus: Vec<GpuTelemetry>,
@@ -43,6 +50,7 @@ impl Default for HardwareTelemetry {
         Self {
             cpu_usage_percent: 0.0,
             cpu_temperature_celsius: None,
+            cpu_temperature_source: None,
             ram_used_mb: 0.0,
             ram_total_mb: 0.0,
             gpus: Vec::new(),
@@ -90,11 +98,7 @@ impl TelemetryMonitor {
                 components.refresh(false);
 
                 let cpu_usage = sys.global_cpu_usage().clamp(0.0, 100.0);
-                let cpu_temp = select_cpu_temperature(
-                    components
-                        .iter()
-                        .filter_map(|c| c.temperature().map(|temp| (c.label(), temp))),
-                );
+                let (cpu_temp, cpu_temp_source) = read_cpu_temperature(&components);
 
                 let ram_used_mb = bytes_to_mb(sys.used_memory());
                 let ram_total_mb = bytes_to_mb(sys.total_memory());
@@ -110,6 +114,7 @@ impl TelemetryMonitor {
                 let snapshot = HardwareTelemetry {
                     cpu_usage_percent: (cpu_usage * 10.0).round() / 10.0,
                     cpu_temperature_celsius: cpu_temp.map(|t| (t * 10.0).round() / 10.0),
+                    cpu_temperature_source: cpu_temp_source,
                     ram_used_mb,
                     ram_total_mb,
                     gpus,
@@ -139,6 +144,32 @@ impl TelemetryMonitor {
     }
 }
 
+/// Resolves the best available CPU temperature across layered providers:
+/// 1. HWiNFO64 Shared Memory (Windows, zero-overhead direct Ring-0 sensor bridge when enabled)
+/// 2. OS-native `sysinfo::Components` (Linux/macOS/Windows)
+/// 3. Windows PDH `\Thermal Zone Information(*)\High Precision Temperature` (works without admin)
+fn read_cpu_temperature(components: &Components) -> (Option<f32>, Option<String>) {
+    #[cfg(target_os = "windows")]
+    if let Some(temp) = read_hwinfo_cpu_temperature() {
+        return (Some(temp), Some("hwinfo".to_string()));
+    }
+
+    if let Some(temp) = select_cpu_temperature(
+        components
+            .iter()
+            .filter_map(|c| c.temperature().map(|temp| (c.label(), temp))),
+    ) {
+        return (Some(temp), Some("sysinfo".to_string()));
+    }
+
+    #[cfg(target_os = "windows")]
+    if let Some(temp) = read_windows_pdh_thermal_zone() {
+        return (Some(temp), Some("acpi-thermal-zone".to_string()));
+    }
+
+    (None, None)
+}
+
 fn sleep_interruptible(total: Duration, stop_flag: &AtomicBool) {
     let deadline = Instant::now() + total;
     while Instant::now() < deadline {
@@ -159,6 +190,19 @@ fn now_epoch_ms() -> u64 {
 
 fn bytes_to_mb(bytes: u64) -> f64 {
     ((bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0
+}
+
+/// Converts Windows ACPI thermal zone tenths-of-Kelvin (e.g., `3010` -> `27.85°C`) into Celsius.
+pub fn decikelvin_to_celsius(tenths_kelvin: f64) -> Option<f32> {
+    if !tenths_kelvin.is_finite() || tenths_kelvin <= 0.0 {
+        return None;
+    }
+    let celsius = (tenths_kelvin / 10.0) - 273.15;
+    if celsius > 0.0 && celsius <= 130.0 {
+        Some(celsius as f32)
+    } else {
+        None
+    }
 }
 
 /// Runs a subprocess with a strict wall-clock deadline and cancellation check.
@@ -225,16 +269,19 @@ where
             continue;
         }
         let lower = label.to_ascii_lowercase();
-        let priority = if lower.contains("package")
+        let priority = if lower.contains("cpu package")
+            || lower.contains("package")
             || lower.contains("tctl")
             || lower.contains("tdie")
-            || lower.contains("cpu")
+            || lower.contains("ia cores")
+            || lower.contains("rdzenie procesora")
         {
+            4
+        } else if lower == "cpu" || lower.contains("core max") || lower.contains("cpu (") {
             3
-        } else if lower.contains("coretemp") || lower.contains("k10temp") || lower.contains("core")
-        {
+        } else if lower.contains("cpu") || lower.contains("coretemp") || lower.contains("k10temp") {
             2
-        } else if lower.contains("acpitz") || lower.contains("thermal") {
+        } else if lower.contains("core") || lower.contains("acpitz") || lower.contains("thermal") {
             1
         } else {
             0
@@ -251,6 +298,273 @@ where
     }
 
     best_priority.map(|(_, temp)| temp)
+}
+
+/// Parses an HWiNFO64 Shared Memory v2 (`HWiNFO_SENSORS_SHARED_MEM2`) byte buffer and extracts
+/// the highest-priority CPU temperature sensor.
+pub fn parse_hwinfo_shared_memory(buf: &[u8]) -> Option<f32> {
+    if buf.len() < HWINFO_HEADER_MIN_SIZE {
+        return None;
+    }
+
+    let signature = u32::from_le_bytes(buf[0..4].try_into().ok()?);
+    if signature != HWINFO_SIGNATURE {
+        return None;
+    }
+
+    let reading_offset = u32::from_le_bytes(buf[32..36].try_into().ok()?) as usize;
+    let reading_size = u32::from_le_bytes(buf[36..40].try_into().ok()?) as usize;
+    let num_readings = u32::from_le_bytes(buf[40..44].try_into().ok()?) as usize;
+
+    if reading_size < HWINFO_READING_MIN_SIZE || num_readings == 0 {
+        return None;
+    }
+
+    let mut labeled_temps: Vec<(String, f32)> = Vec::new();
+    for i in 0..num_readings.min(4096) {
+        let base = reading_offset.checked_add(i.checked_mul(reading_size)?)?;
+        let end = base.checked_add(HWINFO_READING_MIN_SIZE)?;
+        if end > buf.len() {
+            break;
+        }
+
+        let reading_type = u32::from_le_bytes(buf[base..base + 4].try_into().ok()?);
+        if reading_type != HWINFO_READING_TYPE_TEMP {
+            continue;
+        }
+
+        let value = f64::from_le_bytes(buf[base + 284..base + 292].try_into().ok()?);
+        if !value.is_finite() || value <= 0.0 || value > 130.0 {
+            continue;
+        }
+
+        let label_orig = read_c_string(&buf[base + 12..base + 140]);
+        let label_user = read_c_string(&buf[base + 140..base + 268]);
+        let combined = if label_user.is_empty() || label_user == label_orig {
+            label_orig
+        } else {
+            format!("{label_orig} {label_user}")
+        };
+        if !combined.is_empty() {
+            labeled_temps.push((combined, value as f32));
+        }
+    }
+
+    select_cpu_temperature(labeled_temps.iter().map(|(label, t)| (label.as_str(), *t)))
+}
+
+fn read_c_string(slice: &[u8]) -> String {
+    let len = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+    String::from_utf8_lossy(&slice[..len]).trim().to_string()
+}
+
+/// Reads HWiNFO64 Shared Memory (`Global\HWiNFO_SENS_SM2` or `Local\HWiNFO_SENS_SM2`) natively
+/// via Win32 file mapping API without spawning any subprocesses.
+#[cfg(target_os = "windows")]
+fn read_hwinfo_cpu_temperature() -> Option<f32> {
+    use std::ffi::c_void;
+
+    const FILE_MAP_READ: u32 = 0x0004;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenFileMappingW(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            lp_name: *const u16,
+        ) -> *mut c_void;
+        fn MapViewOfFile(
+            h_file_mapping_object: *mut c_void,
+            dw_desired_access: u32,
+            dw_file_offset_high: u32,
+            dw_file_offset_low: u32,
+            dw_number_of_bytes_to_map: usize,
+        ) -> *const u8;
+        fn UnmapViewOfFile(lp_base_address: *const c_void) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    for mapping_name in ["Global\\HWiNFO_SENS_SM2", "Local\\HWiNFO_SENS_SM2"] {
+        let wide: Vec<u16> = mapping_name
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+
+        // SAFETY: Win32 read-only view of an optional shared memory object; bounds are verified
+        // from header offsets before slicing and handles/views are always released.
+        unsafe {
+            let handle = OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr());
+            if handle.is_null() {
+                continue;
+            }
+
+            let header_ptr = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, HWINFO_HEADER_MIN_SIZE);
+            if header_ptr.is_null() {
+                CloseHandle(handle);
+                continue;
+            }
+
+            let header = std::slice::from_raw_parts(header_ptr, HWINFO_HEADER_MIN_SIZE);
+            let signature = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+            let reading_offset =
+                u32::from_le_bytes([header[32], header[33], header[34], header[35]]) as usize;
+            let reading_size =
+                u32::from_le_bytes([header[36], header[37], header[38], header[39]]) as usize;
+            let num_readings =
+                u32::from_le_bytes([header[40], header[41], header[42], header[43]]) as usize;
+
+            let total_size =
+                if signature == HWINFO_SIGNATURE && reading_size >= HWINFO_READING_MIN_SIZE {
+                    reading_size
+                        .checked_mul(num_readings)
+                        .and_then(|section| reading_offset.checked_add(section))
+                } else {
+                    None
+                };
+
+            UnmapViewOfFile(header_ptr.cast());
+
+            let result = if let Some(size) =
+                total_size.filter(|&s| (HWINFO_HEADER_MIN_SIZE..=16 * 1024 * 1024).contains(&s))
+            {
+                let full_ptr = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, size);
+                if full_ptr.is_null() {
+                    None
+                } else {
+                    let full_slice = std::slice::from_raw_parts(full_ptr, size);
+                    let temp = parse_hwinfo_shared_memory(full_slice);
+                    UnmapViewOfFile(full_ptr.cast());
+                    temp
+                }
+            } else {
+                None
+            };
+
+            CloseHandle(handle);
+            if result.is_some() {
+                return result;
+            }
+        }
+    }
+
+    None
+}
+
+/// Reads ACPI thermal zone temperatures natively via Windows PDH (`pdh.dll`), which works
+/// without Administrator privileges and without spawning any subprocesses.
+#[cfg(target_os = "windows")]
+fn read_windows_pdh_thermal_zone() -> Option<f32> {
+    use std::ffi::c_void;
+
+    const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
+    const PDH_MORE_DATA: u32 = 0x8000_07D2;
+
+    #[repr(C)]
+    struct PdhFmtCounterValueItemW {
+        sz_name: *const u16,
+        c_status: u32,
+        _pad: u32,
+        double_value: f64,
+    }
+
+    #[link(name = "pdh")]
+    extern "system" {
+        fn PdhOpenQueryW(
+            sz_data_source: *const u16,
+            dw_user_data: usize,
+            ph_query: *mut *mut c_void,
+        ) -> u32;
+        fn PdhAddEnglishCounterW(
+            h_query: *mut c_void,
+            sz_full_counter_path: *const u16,
+            dw_user_data: usize,
+            ph_counter: *mut *mut c_void,
+        ) -> u32;
+        fn PdhCollectQueryData(h_query: *mut c_void) -> u32;
+        fn PdhGetFormattedCounterArrayW(
+            h_counter: *mut c_void,
+            dw_format: u32,
+            lpdw_buffer_size: *mut u32,
+            lpdw_item_count: *mut u32,
+            item_buffer: *mut PdhFmtCounterValueItemW,
+        ) -> u32;
+        fn PdhCloseQuery(h_query: *mut c_void) -> u32;
+    }
+
+    let counter_path: Vec<u16> = "\\Thermal Zone Information(*)\\High Precision Temperature"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
+    // SAFETY: Standard Windows PDH query lifecycle; query handle is always closed and buffer is
+    // sized dynamically from the first `PdhGetFormattedCounterArrayW` call.
+    unsafe {
+        let mut query: *mut c_void = std::ptr::null_mut();
+        if PdhOpenQueryW(std::ptr::null(), 0, &mut query) != 0 || query.is_null() {
+            return None;
+        }
+
+        let mut counter: *mut c_void = std::ptr::null_mut();
+        let add_res = PdhAddEnglishCounterW(query, counter_path.as_ptr(), 0, &mut counter);
+        if add_res != 0 || counter.is_null() {
+            PdhCloseQuery(query);
+            return None;
+        }
+
+        if PdhCollectQueryData(query) != 0 {
+            PdhCloseQuery(query);
+            return None;
+        }
+
+        let mut buf_size: u32 = 0;
+        let mut item_count: u32 = 0;
+        let probe_res = PdhGetFormattedCounterArrayW(
+            counter,
+            PDH_FMT_DOUBLE,
+            &mut buf_size,
+            &mut item_count,
+            std::ptr::null_mut(),
+        );
+
+        let mut best_temp: Option<f32> = None;
+        if probe_res == PDH_MORE_DATA && buf_size > 0 && item_count > 0 {
+            let align = std::mem::align_of::<PdhFmtCounterValueItemW>();
+            let layout = std::alloc::Layout::from_size_align(buf_size as usize, align).ok();
+            if let Some(layout) = layout {
+                let raw_buf = std::alloc::alloc(layout);
+                if !raw_buf.is_null() {
+                    let items_ptr = raw_buf.cast::<PdhFmtCounterValueItemW>();
+                    if PdhGetFormattedCounterArrayW(
+                        counter,
+                        PDH_FMT_DOUBLE,
+                        &mut buf_size,
+                        &mut item_count,
+                        items_ptr,
+                    ) == 0
+                    {
+                        let item_size = std::mem::size_of::<PdhFmtCounterValueItemW>();
+                        let max_items = (buf_size as usize) / item_size;
+                        let safe_count = (item_count as usize).min(max_items);
+                        let items = std::slice::from_raw_parts(items_ptr, safe_count);
+                        for item in items {
+                            if item.c_status == 0 {
+                                if let Some(celsius) = decikelvin_to_celsius(item.double_value) {
+                                    best_temp = Some(match best_temp {
+                                        Some(prev) => prev.max(celsius),
+                                        None => celsius,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    std::alloc::dealloc(raw_buf, layout);
+                }
+            }
+        }
+
+        PdhCloseQuery(query);
+        best_temp
+    }
 }
 
 /// Queries NVIDIA GPUs via `nvidia-smi` with a strict deadline and hidden console on Windows.
@@ -436,5 +750,42 @@ NVIDIA GeForce RTX 3060, [N/A], 1024, 12288, [Not Supported]
         ];
         assert_eq!(select_cpu_temperature(readings), Some(58.5));
         assert_eq!(select_cpu_temperature(vec![("NVMe", 40.0)]), None);
+    }
+
+    #[test]
+    fn converts_decikelvin_to_celsius_safely() {
+        let temp = decikelvin_to_celsius(3010.0).expect("valid decikelvin");
+        assert!((temp - 27.85).abs() < 0.05);
+        assert_eq!(decikelvin_to_celsius(0.0), None);
+        assert_eq!(decikelvin_to_celsius(5000.0), None);
+    }
+
+    #[test]
+    fn parses_hwinfo_shared_memory_binary_layout() {
+        let reading_size: usize = 316;
+        let reading_offset: usize = 44;
+        let num_readings: usize = 2;
+        let mut buf = vec![0u8; reading_offset + reading_size * num_readings];
+
+        // Header
+        buf[0..4].copy_from_slice(&HWINFO_SIGNATURE.to_le_bytes());
+        buf[32..36].copy_from_slice(&(reading_offset as u32).to_le_bytes());
+        buf[36..40].copy_from_slice(&(reading_size as u32).to_le_bytes());
+        buf[40..44].copy_from_slice(&(num_readings as u32).to_le_bytes());
+
+        // Reading 0: Motherboard CPU sensor = 47.5 C
+        let r0 = reading_offset;
+        buf[r0..r0 + 4].copy_from_slice(&HWINFO_READING_TYPE_TEMP.to_le_bytes());
+        buf[r0 + 12..r0 + 15].copy_from_slice(b"CPU");
+        buf[r0 + 284..r0 + 292].copy_from_slice(&47.5_f64.to_le_bytes());
+
+        // Reading 1: Higher-priority IA Cores (Polish label) = 41.0 C
+        let r1 = reading_offset + reading_size;
+        buf[r1..r1 + 4].copy_from_slice(&HWINFO_READING_TYPE_TEMP.to_le_bytes());
+        buf[r1 + 12..r1 + 20].copy_from_slice(b"IA Cores");
+        buf[r1 + 140..r1 + 160].copy_from_slice(b"Rdzenie procesora IA");
+        buf[r1 + 284..r1 + 292].copy_from_slice(&41.0_f64.to_le_bytes());
+
+        assert_eq!(parse_hwinfo_shared_memory(&buf), Some(41.0));
     }
 }

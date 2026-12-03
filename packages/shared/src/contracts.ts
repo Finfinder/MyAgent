@@ -146,6 +146,7 @@ export type GpuTelemetry = z.infer<typeof GpuTelemetrySchema>;
 export const HardwareTelemetrySchema = z.object({
   cpuUsagePercent: z.number().min(0).max(100),
   cpuTemperatureCelsius: z.number().nullable(),
+  cpuTemperatureSource: z.string().nullable(),
   ramUsedMb: z.number().nonnegative(),
   ramTotalMb: z.number().nonnegative(),
   gpus: z.array(GpuTelemetrySchema),

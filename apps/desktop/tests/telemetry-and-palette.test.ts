@@ -21,6 +21,7 @@ describe('telemetry helpers & schemas', () => {
     const parsed = HardwareTelemetrySchema.parse({
       cpuUsagePercent: 24.5,
       cpuTemperatureCelsius: 57.0,
+      cpuTemperatureSource: 'hwinfo',
       ramUsedMb: 12000,
       ramTotalMb: 32768,
       gpus: [
