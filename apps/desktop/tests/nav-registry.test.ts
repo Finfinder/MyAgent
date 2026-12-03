@@ -4,6 +4,7 @@ import {
   DEFAULT_TAB_ORDER,
   NavRegistry,
   createDefaultSidebarLayout,
+  reorderSidebarLayout,
   toggleTabVisibility,
 } from '../src/navigation/NavRegistry';
 
@@ -102,5 +103,70 @@ describe('NavRegistry', () => {
     // Cleanup from the current registration removes it
     unregisterSecond();
     expect(registry.getTab('training')).toBeUndefined();
+  });
+
+  it('reorders tabs cleanly while preserving hidden tabs and plugin tabs', () => {
+    const registry = new NavRegistry();
+    registry.registerPluginTab({
+      id: 'training',
+      pluginId: 'trainer',
+      label: 'Training',
+    });
+
+    let layout = createDefaultSidebarLayout();
+    layout = toggleTabVisibility(layout, registry.getTab('video')!);
+
+    // Move 'kanban' to the top ('models' position)
+    const reordered = reorderSidebarLayout(registry, layout, 'kanban', 'models');
+    expect(reordered.order[0]).toBe('kanban');
+    expect(reordered.order[1]).toBe('models');
+    // Hidden tab 'video' and plugin tab 'training' must remain preserved in full order
+    expect(reordered.order).toContain('video');
+    expect(reordered.order).toContain('training');
+    expect(reordered.hiddenIds).toEqual(['video']);
+
+    // Visible tabs reflect the new order while still hiding 'video'
+    const visibleIds = registry.resolveVisibleTabs(reordered).map((t) => t.id);
+    expect(visibleIds[0]).toBe('kanban');
+    expect(visibleIds).not.toContain('video');
+    expect(visibleIds).toContain('training');
+  });
+
+  it('returns the same layout reference on no-op or unknown tab ids', () => {
+    const registry = new NavRegistry();
+    const layout = createDefaultSidebarLayout();
+
+    expect(reorderSidebarLayout(registry, layout, 'models', 'models')).toBe(layout);
+    expect(reorderSidebarLayout(registry, layout, 'unknown', 'models')).toBe(layout);
+    expect(reorderSidebarLayout(registry, layout, 'models', 'unknown')).toBe(layout);
+  });
+
+  it('preserves saved position of temporarily unregistered plugin tabs across reorders', () => {
+    const registry = new NavRegistry();
+    const unregister = registry.registerPluginTab({
+      id: 'training',
+      pluginId: 'trainer',
+      label: 'Training',
+    });
+
+    // Save 'training' right at the top (index 0)
+    let layout = createDefaultSidebarLayout();
+    layout = reorderSidebarLayout(registry, layout, 'training', 'models');
+    expect(layout.order[0]).toBe('training');
+
+    // Plugin is temporarily disabled/unregistered
+    unregister();
+
+    // User reorders unrelated tabs while plugin is absent
+    layout = reorderSidebarLayout(registry, layout, 'kanban', 'chats');
+    expect(layout.order[0]).toBe('training');
+
+    // Plugin is registered again — it must reappear at its saved top slot
+    registry.registerPluginTab({
+      id: 'training',
+      pluginId: 'trainer',
+      label: 'Training',
+    });
+    expect(registry.resolveVisibleTabs(layout)[0]?.id).toBe('training');
   });
 });

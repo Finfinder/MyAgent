@@ -13,6 +13,7 @@ import { setUiLanguage } from './i18n';
 import {
   createDefaultSidebarLayout,
   navRegistry,
+  reorderSidebarLayout,
   toggleTabVisibility,
   type NavTabDefinition,
 } from './navigation/NavRegistry';
@@ -184,6 +185,15 @@ export function App() {
     await mutateSidebarLayout(() => createDefaultSidebarLayout());
   };
 
+  const handleReorderTabs = (activeId: string, overId: string) => {
+    if (!hydrated || layoutSaving) {
+      return;
+    }
+    void mutateSidebarLayout((current) =>
+      reorderSidebarLayout(navRegistry, current, activeId, overId),
+    ).catch(() => {});
+  };
+
   const restartsLabel = info
     ? t('common:plurals.restarts', { count: info.sidecar.restartCount })
     : '';
@@ -206,8 +216,10 @@ export function App() {
         activeTabId={activeTab?.id ?? 'settings'}
         collapsed={sidebarLayout.collapsed}
         collapseDisabled={!hydrated || layoutSaving}
+        reorderDisabled={!hydrated || layoutSaving}
         onSelectTab={setActiveTabId}
         onToggleCollapse={handleToggleCollapse}
+        onReorderTabs={handleReorderTabs}
       />
 
       <main className="flex-1 overflow-y-auto">
