@@ -148,6 +148,29 @@ BEGIN
 END;
 "#;
 
+const MIGRATION_004: &str = r#"
+CREATE TABLE IF NOT EXISTS fs_policy_rules (
+    id TEXT PRIMARY KEY,
+    root_path TEXT NOT NULL UNIQUE,
+    tier TEXT NOT NULL CHECK (tier IN ('ro', 'rw_no_delete', 'full')),
+    soft_delete INTEGER NOT NULL DEFAULT 1,
+    label TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS fs_shadow_backups (
+    id TEXT PRIMARY KEY,
+    policy_id TEXT NOT NULL,
+    original_path TEXT NOT NULL,
+    backup_path TEXT NOT NULL UNIQUE,
+    size_bytes INTEGER NOT NULL,
+    reason TEXT NOT NULL CHECK (reason IN ('pre_write', 'soft_delete')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    restored_at TEXT
+);
+"#;
+
 /// Opens the SQLite database in WAL mode and runs pending schema migrations.
 pub fn init_database(db_path: &Path) -> Result<Connection, DbError> {
     let conn = Connection::open(db_path)?;
@@ -202,6 +225,20 @@ fn run_migrations(conn: &Connection) -> Result<(), DbError> {
         conn.execute(
             "INSERT INTO schema_migrations (version) VALUES (?1)",
             [3_i64],
+        )?;
+    }
+
+    let v4_applied: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = 4",
+        [],
+        |row| row.get(0),
+    )?;
+
+    if v4_applied == 0 {
+        conn.execute_batch(MIGRATION_004)?;
+        conn.execute(
+            "INSERT INTO schema_migrations (version) VALUES (?1)",
+            [4_i64],
         )?;
     }
 
@@ -459,7 +496,7 @@ mod tests {
                 row.get(0)
             })
             .expect("count migrations");
-        assert_eq!(count, 3);
+        assert_eq!(count, 4);
 
         // Verify audit_logs immutability triggers block UPDATE and DELETE
         record_audit_log(&conn2, "test", "audit.check", None, "ok", None)

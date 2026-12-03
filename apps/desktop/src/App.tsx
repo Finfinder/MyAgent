@@ -28,6 +28,7 @@ import { Sidebar } from './components/layout/Sidebar';
 import { WorkspacePlaceholder } from './components/layout/WorkspacePlaceholder';
 import { AppearanceSettingsCard } from './components/settings/AppearanceSettingsCard';
 import { CredentialVaultCard } from './components/settings/CredentialVaultCard';
+import { FolderPoliciesCard } from './components/settings/FolderPoliciesCard';
 import { HardwareSettingsCard } from './components/settings/HardwareSettingsCard';
 import { LanguageSettingsCard } from './components/settings/LanguageSettingsCard';
 import { SecurityAuditCard } from './components/settings/SecurityAuditCard';
@@ -553,6 +554,7 @@ export function App() {
             {settingsSection === 'security' && (
               <div className="space-y-5">
                 <CredentialVaultCard onVaultMutated={() => setAuditRefreshSignal((v) => v + 1)} />
+                <FolderPoliciesCard onPolicyMutated={() => setAuditRefreshSignal((v) => v + 1)} />
                 <SecurityAuditCard refreshSignal={auditRefreshSignal} />
               </div>
             )}
