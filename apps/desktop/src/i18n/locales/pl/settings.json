@@ -50,9 +50,7 @@
     "liveTelemetryTitle": "Wykryte zasoby i temperatury",
     "cpuTempLabel": "Temperatura CPU",
     "cpuTempSourceLabel": "Źródło odczytu CPU",
-    "cpuTempHint": "Na Windows włącz „Wsparcie dla pamięci współdzielonej” (Shared Memory Support) w HWiNFO64, aby pobierać bezpośrednie temperatury rdzeni CPU zamiast ogólnego czujnika ACPI.",
     "cpuTempSources": {
-      "hwinfo": "HWiNFO64 (Shared Memory)",
       "sysinfo": "Czujnik systemowy OS",
       "acpi-thermal-zone": "Windows ACPI Thermal Zone"
     },
