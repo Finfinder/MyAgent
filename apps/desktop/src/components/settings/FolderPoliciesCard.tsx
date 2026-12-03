@@ -1,12 +1,14 @@
 import { invoke } from '@tauri-apps/api/core';
-import { FolderLock, History, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { FolderLock, History, Plus, RotateCcw, Shield, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   FsPolicyRuleSchema,
+  NtfsAclStatusSchema,
   ShadowBackupEntrySchema,
   type FsAccessTier,
   type FsPolicyRule,
+  type NtfsAclStatus,
   type ShadowBackupEntry,
 } from '@myagent/shared';
 
@@ -35,6 +37,7 @@ export function FolderPoliciesCard({ onPolicyMutated }: FolderPoliciesCardProps 
   const { t } = useTranslation('settings');
   const [policies, setPolicies] = useState<FsPolicyRule[]>([]);
   const [backups, setBackups] = useState<ShadowBackupEntry[]>([]);
+  const [aclStatuses, setAclStatuses] = useState<Record<string, NtfsAclStatus>>({});
   const [busy, setBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [restoredNoticeId, setRestoredNoticeId] = useState<string | null>(null);
@@ -53,8 +56,31 @@ export function FolderPoliciesCard({ onPolicyMutated }: FolderPoliciesCardProps 
         invoke<FsPolicyRule[]>('list_fs_policies'),
         invoke<ShadowBackupEntry[]>('list_shadow_backups', { limit: 25 }),
       ]);
-      setPolicies(rawPolicies.map((item) => FsPolicyRuleSchema.parse(item)));
+      const parsedPolicies = rawPolicies.map((item) => FsPolicyRuleSchema.parse(item));
+      setPolicies(parsedPolicies);
       setBackups(rawBackups.map((item) => ShadowBackupEntrySchema.parse(item)));
+
+      const aclEntries = await Promise.all(
+        parsedPolicies
+          .filter((p) => p.tier !== 'full')
+          .map(async (p) => {
+            try {
+              const rawAcl = await invoke<NtfsAclStatus>('get_fs_policy_ntfs_deny_delete', {
+                policyId: p.id,
+              });
+              return [p.id, NtfsAclStatusSchema.parse(rawAcl)] as const;
+            } catch {
+              return null;
+            }
+          }),
+      );
+      const nextAcls: Record<string, NtfsAclStatus> = {};
+      for (const pair of aclEntries) {
+        if (pair) {
+          nextAcls[pair[0]] = pair[1];
+        }
+      }
+      setAclStatuses(nextAcls);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     }
@@ -120,6 +146,28 @@ export function FolderPoliciesCard({ onPolicyMutated }: FolderPoliciesCardProps 
     try {
       await invoke('delete_fs_policy', { id });
       await refreshData();
+      onPolicyMutated?.();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleNtfsAcl = async (policy: FsPolicyRule) => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const current = aclStatuses[policy.id]?.denyDeleteActive ?? false;
+      const raw = await invoke<NtfsAclStatus>('set_fs_policy_ntfs_deny_delete', {
+        policyId: policy.id,
+        enabled: !current,
+      });
+      const parsed = NtfsAclStatusSchema.parse(raw);
+      setAclStatuses((prev) => ({ ...prev, [policy.id]: parsed }));
       onPolicyMutated?.();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -291,6 +339,25 @@ export function FolderPoliciesCard({ onPolicyMutated }: FolderPoliciesCardProps 
                 </div>
 
                 <div className="flex items-center gap-2">
+                  {policy.tier !== 'full' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-pressed={aclStatuses[policy.id]?.denyDeleteActive ?? false}
+                      aria-label={t('fsPolicies.ntfsAclToggleLabel', { path: policy.rootPath })}
+                      onClick={() => void handleToggleNtfsAcl(policy)}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                        aclStatuses[policy.id]?.denyDeleteActive
+                          ? 'border-emerald-500/60 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                          : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <Shield className="h-3 w-3" />
+                      {aclStatuses[policy.id]?.denyDeleteActive
+                        ? t('fsPolicies.ntfsAclActive')
+                        : t('fsPolicies.ntfsAclEnable')}
+                    </button>
+                  )}
                   <select
                     aria-label={t('fsPolicies.changeTierLabel', { path: policy.rootPath })}
                     disabled={busy}

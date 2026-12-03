@@ -1,3 +1,4 @@
+mod command_guard;
 mod data_dir;
 mod db;
 mod fs_guard;
@@ -12,6 +13,9 @@ use std::sync::{Arc, Mutex};
 use tauri::{Manager, RunEvent, State};
 use zeroize::Zeroizing;
 
+use crate::command_guard::{
+    CommandAssessment, CommandGuard, CommandSubmissionResult, HitlApprovalRequest, NtfsAclStatus,
+};
 use crate::db::{AppSettings, AuditLogEntry, LanguagePreferences, SidebarLayout};
 use crate::fs_guard::{FsPolicyGuard, FsPolicyRule, ShadowBackupEntry};
 use crate::scrubber::{ScrubResult, SecretScrubber};
@@ -28,6 +32,7 @@ pub struct AppState {
     pub vault: Arc<CredentialVault>,
     pub scrubber: Arc<SecretScrubber>,
     pub fs_guard: Arc<FsPolicyGuard>,
+    pub command_guard: Arc<CommandGuard>,
 }
 
 #[derive(Debug, Serialize)]
@@ -329,6 +334,111 @@ fn restore_shadow_backup(
 }
 
 #[tauri::command]
+fn evaluate_shell_command(
+    state: State<'_, AppState>,
+    dialect: String,
+    command: String,
+    working_dir: Option<String>,
+) -> Result<CommandAssessment, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .command_guard
+        .evaluate_command(
+            &conn,
+            &state.fs_guard,
+            &state.scrubber,
+            &dialect,
+            &command,
+            working_dir.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn submit_shell_command(
+    state: State<'_, AppState>,
+    dialect: String,
+    command: String,
+    working_dir: Option<String>,
+) -> Result<CommandSubmissionResult, String> {
+    let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .command_guard
+        .submit_command(
+            &mut conn,
+            &state.fs_guard,
+            &state.scrubber,
+            "user",
+            &dialect,
+            &command,
+            working_dir.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_hitl_approvals(
+    state: State<'_, AppState>,
+    status_filter: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<HitlApprovalRequest>, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .command_guard
+        .list_hitl_approvals(&conn, status_filter.as_deref(), limit.unwrap_or(50))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn decide_hitl_approval(
+    state: State<'_, AppState>,
+    approval_id: String,
+    approved: bool,
+    decision_note: Option<String>,
+) -> Result<HitlApprovalRequest, String> {
+    let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .command_guard
+        .decide_hitl_approval(&mut conn, &approval_id, approved, decision_note.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_fs_policy_ntfs_deny_delete(
+    state: State<'_, AppState>,
+    policy_id: String,
+) -> Result<NtfsAclStatus, String> {
+    let db_conn = Arc::clone(&state.db_conn);
+    let fs_guard = Arc::clone(&state.fs_guard);
+    let command_guard = Arc::clone(&state.command_guard);
+    tauri::async_runtime::spawn_blocking(move || {
+        command_guard
+            .get_ntfs_deny_delete_status_shared(&db_conn, &fs_guard, &policy_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_fs_policy_ntfs_deny_delete(
+    state: State<'_, AppState>,
+    policy_id: String,
+    enabled: bool,
+) -> Result<NtfsAclStatus, String> {
+    let db_conn = Arc::clone(&state.db_conn);
+    let fs_guard = Arc::clone(&state.fs_guard);
+    let command_guard = Arc::clone(&state.command_guard);
+    tauri::async_runtime::spawn_blocking(move || {
+        command_guard
+            .set_ntfs_deny_delete_shared(&db_conn, &fs_guard, &policy_id, enabled)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn ping_engine(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let status = state.supervisor.status();
     if !status.running || status.port == 0 {
@@ -389,6 +499,7 @@ pub fn run() {
     let _ = scrubber.refresh_from_vault(&vault, &conn);
     let fs_guard =
         Arc::new(FsPolicyGuard::new(&data_dir).expect("failed to initialize FS Policy Guard"));
+    let command_guard = Arc::new(CommandGuard::new());
 
     let engine_entry = resolve_engine_entrypoint();
     let supervisor = Arc::new(ProcessSupervisor::new(data_dir.clone(), engine_entry));
@@ -410,6 +521,7 @@ pub fn run() {
             vault,
             scrubber,
             fs_guard,
+            command_guard,
         })
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -444,6 +556,12 @@ pub fn run() {
             delete_fs_policy,
             list_shadow_backups,
             restore_shadow_backup,
+            evaluate_shell_command,
+            submit_shell_command,
+            list_hitl_approvals,
+            decide_hitl_approval,
+            get_fs_policy_ntfs_deny_delete,
+            set_fs_policy_ntfs_deny_delete,
             ping_engine
         ])
         .build(tauri::generate_context!())

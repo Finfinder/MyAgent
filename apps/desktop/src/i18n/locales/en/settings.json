@@ -167,6 +167,48 @@
     "backupReasons": {
       "pre_write": "Pre-write backup",
       "soft_delete": "Soft-delete backup"
+    },
+    "ntfsAclToggleLabel": "Toggle NTFS DENY Delete protection for {{path}}",
+    "ntfsAclEnable": "NTFS DENY Delete",
+    "ntfsAclActive": "NTFS ACL Active"
+  },
+  "commandGuard": {
+    "sectionTitle": "Shell AST Command Guard & HITL Queue",
+    "sectionDescription": "PowerShell / Bash / Cmd AST parser classifies command risk, strictly blocks deletes under RW-NoDelete, and routes high-risk commands to the Human-in-the-Loop (HITL) approval queue.",
+    "pendingCount": "Pending HITL: {{count}}",
+    "dialectLabel": "Shell Dialect",
+    "workingDirLabel": "Working Directory (optional)",
+    "workingDirPlaceholder": "e.g. C:\\Projects\\MyApp",
+    "commandLabel": "Shell command to evaluate / submit",
+    "commandPlaceholder": "e.g. Remove-Item notes.md or curl https://api.example.com",
+    "evaluateButton": "Evaluate & Submit",
+    "hitlQueueTitle": "Human-in-the-Loop (HITL) Approval Queue",
+    "emptyHitlQueue": "No pending or historical HITL approval requests.",
+    "approveButton": "Approve",
+    "rejectButton": "Reject",
+    "approveAriaLabel": "Approve command {{command}}",
+    "rejectAriaLabel": "Reject command {{command}}",
+    "dialects": {
+      "powershell": "PowerShell",
+      "bash": "Bash / POSIX",
+      "cmd": "Windows Cmd"
+    },
+    "riskLevels": {
+      "read": "Read",
+      "write": "Write",
+      "network": "Network",
+      "destructive": "Destructive"
+    },
+    "decisions": {
+      "allow": "Allowed",
+      "require_approval": "HITL Required",
+      "block": "Blocked"
+    },
+    "statuses": {
+      "pending": "Pending",
+      "approved": "Approved",
+      "rejected": "Rejected",
+      "expired": "Expired"
     }
   }
 }

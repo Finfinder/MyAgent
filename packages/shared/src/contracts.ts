@@ -276,3 +276,81 @@ export const ShadowBackupEntrySchema = z.object({
   restoredAt: z.string().nullable(),
 });
 export type ShadowBackupEntry = z.infer<typeof ShadowBackupEntrySchema>;
+
+/**
+ * Supported shell dialects parsed by the Rust AST Command Guard.
+ */
+export const ShellDialectSchema = z.enum(['powershell', 'bash', 'cmd']);
+export type ShellDialect = z.infer<typeof ShellDialectSchema>;
+
+/**
+ * Risk classification assigned by the Shell AST Command Guard.
+ */
+export const CommandRiskLevelSchema = z.enum(['read', 'write', 'network', 'destructive']);
+export type CommandRiskLevel = z.infer<typeof CommandRiskLevelSchema>;
+
+/**
+ * Policy decision returned for an evaluated shell command.
+ */
+export const CommandDecisionSchema = z.enum(['allow', 'require_approval', 'block']);
+export type CommandDecision = z.infer<typeof CommandDecisionSchema>;
+
+/**
+ * Full AST risk evaluation result for a shell command.
+ */
+export const CommandAssessmentSchema = z.object({
+  command: z.string(),
+  dialect: ShellDialectSchema,
+  workingDir: z.string().nullable(),
+  effectivePolicyTier: FsAccessTierSchema.nullable(),
+  riskLevel: CommandRiskLevelSchema,
+  decision: CommandDecisionSchema,
+  reasons: z.array(z.string()),
+  detectedCommands: z.array(z.string()),
+});
+export type CommandAssessment = z.infer<typeof CommandAssessmentSchema>;
+
+/**
+ * Status of a Human-in-the-Loop (HITL) shell command approval request.
+ */
+export const HitlApprovalStatusSchema = z.enum(['pending', 'approved', 'rejected', 'expired']);
+export type HitlApprovalStatus = z.infer<typeof HitlApprovalStatusSchema>;
+
+/**
+ * Persisted HITL command approval request stored in SQLite `hitl_approvals`.
+ */
+export const HitlApprovalRequestSchema = z.object({
+  id: z.string().min(1),
+  actor: z.string().min(1),
+  dialect: ShellDialectSchema,
+  command: z.string(),
+  workingDir: z.string().nullable(),
+  riskLevel: CommandRiskLevelSchema,
+  reasons: z.array(z.string()),
+  status: HitlApprovalStatusSchema,
+  decisionNote: z.string().nullable(),
+  createdAt: z.string(),
+  decidedAt: z.string().nullable(),
+});
+export type HitlApprovalRequest = z.infer<typeof HitlApprovalRequestSchema>;
+
+/**
+ * Result of evaluating and optionally queueing a shell command for HITL approval.
+ */
+export const CommandSubmissionResultSchema = z.object({
+  assessment: CommandAssessmentSchema,
+  approval: HitlApprovalRequestSchema.nullable(),
+});
+export type CommandSubmissionResult = z.infer<typeof CommandSubmissionResultSchema>;
+
+/**
+ * Status of optional Windows NTFS ACL DENY Delete protection on a policy folder.
+ */
+export const NtfsAclStatusSchema = z.object({
+  supported: z.boolean(),
+  policyId: z.string().min(1),
+  rootPath: z.string().min(1),
+  denyDeleteActive: z.boolean(),
+  details: z.string(),
+});
+export type NtfsAclStatus = z.infer<typeof NtfsAclStatusSchema>;

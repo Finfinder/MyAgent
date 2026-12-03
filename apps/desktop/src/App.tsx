@@ -27,6 +27,7 @@ import { CommandPalette, type CommandPaletteItem } from './components/layout/Com
 import { Sidebar } from './components/layout/Sidebar';
 import { WorkspacePlaceholder } from './components/layout/WorkspacePlaceholder';
 import { AppearanceSettingsCard } from './components/settings/AppearanceSettingsCard';
+import { CommandGuardCard } from './components/settings/CommandGuardCard';
 import { CredentialVaultCard } from './components/settings/CredentialVaultCard';
 import { FolderPoliciesCard } from './components/settings/FolderPoliciesCard';
 import { HardwareSettingsCard } from './components/settings/HardwareSettingsCard';
@@ -555,6 +556,7 @@ export function App() {
               <div className="space-y-5">
                 <CredentialVaultCard onVaultMutated={() => setAuditRefreshSignal((v) => v + 1)} />
                 <FolderPoliciesCard onPolicyMutated={() => setAuditRefreshSignal((v) => v + 1)} />
+                <CommandGuardCard onGuardMutated={() => setAuditRefreshSignal((v) => v + 1)} />
                 <SecurityAuditCard refreshSignal={auditRefreshSignal} />
               </div>
             )}
