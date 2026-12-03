@@ -104,3 +104,51 @@ export const SidebarLayoutSchema = z.object({
   collapsed: z.boolean(),
 });
 export type SidebarLayout = z.infer<typeof SidebarLayoutSchema>;
+
+/**
+ * UI theme modes (dark default modeled on Unsloth + light mode).
+ */
+export const ThemeModeSchema = z.enum(['dark', 'light']);
+export type ThemeMode = z.infer<typeof ThemeModeSchema>;
+
+/**
+ * Compute backend preference for local inference runtimes (llama.cpp / sd.cpp).
+ */
+export const ComputeBackendSchema = z.enum(['auto', 'cuda', 'vulkan', 'rocm', 'metal', 'cpu']);
+export type ComputeBackend = z.infer<typeof ComputeBackendSchema>;
+
+/**
+ * Persisted general and hardware settings stored in SQLite app_preferences.
+ */
+export const AppSettingsSchema = z.object({
+  theme: ThemeModeSchema,
+  computeBackend: ComputeBackendSchema,
+  vramLimitGb: z.number().nonnegative().nullable(),
+});
+export type AppSettings = z.infer<typeof AppSettingsSchema>;
+
+/**
+ * Telemetry snapshot for a single GPU adapter.
+ */
+export const GpuTelemetrySchema = z.object({
+  name: z.string(),
+  utilizationPercent: z.number().min(0).max(100).nullable(),
+  vramUsedMb: z.number().nonnegative().nullable(),
+  vramTotalMb: z.number().nonnegative().nullable(),
+  temperatureCelsius: z.number().nullable(),
+  source: z.string(),
+});
+export type GpuTelemetry = z.infer<typeof GpuTelemetrySchema>;
+
+/**
+ * Real-time host hardware telemetry snapshot exposed by Rust Core.
+ */
+export const HardwareTelemetrySchema = z.object({
+  cpuUsagePercent: z.number().min(0).max(100),
+  cpuTemperatureCelsius: z.number().nullable(),
+  ramUsedMb: z.number().nonnegative(),
+  ramTotalMb: z.number().nonnegative(),
+  gpus: z.array(GpuTelemetrySchema),
+  sampledAtEpochMs: z.number().int().nonnegative(),
+});
+export type HardwareTelemetry = z.infer<typeof HardwareTelemetrySchema>;

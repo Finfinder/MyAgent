@@ -16,10 +16,12 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { GripVertical, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { GripVertical, PanelLeftClose, PanelLeftOpen, Search } from 'lucide-react';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { HardwareTelemetry } from '@myagent/shared';
 import type { NavTabDefinition } from '../../navigation/NavRegistry';
+import { TelemetryFooter } from './TelemetryFooter';
 
 interface SidebarProps {
   tabs: NavTabDefinition[];
@@ -27,9 +29,11 @@ interface SidebarProps {
   collapsed: boolean;
   collapseDisabled?: boolean;
   reorderDisabled?: boolean;
+  telemetry: HardwareTelemetry | null;
   onSelectTab: (tabId: string) => void;
   onToggleCollapse: () => void;
   onReorderTabs: (activeId: string, overId: string) => void;
+  onOpenCommandPalette: () => void;
 }
 
 interface SortableSidebarItemProps {
@@ -79,10 +83,10 @@ function SortableSidebarItem({
       }
       className={`group relative flex select-none touch-none items-center rounded-lg transition-colors ${
         isDragging
-          ? 'z-20 bg-zinc-900/95 opacity-85 shadow-lg ring-1 ring-indigo-500/70'
+          ? 'z-20 bg-white/95 opacity-85 shadow-lg ring-1 ring-indigo-500/70 dark:bg-zinc-900/95'
           : isActive
-            ? 'bg-indigo-600/20 text-indigo-300 ring-1 ring-indigo-500/40'
-            : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100'
+            ? 'bg-indigo-600/15 text-indigo-700 ring-1 ring-indigo-500/40 dark:bg-indigo-600/20 dark:text-indigo-300'
+            : 'text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-zinc-100'
       }`}
     >
       <button
@@ -108,8 +112,8 @@ function SortableSidebarItem({
         onKeyDown={reorderDisabled ? undefined : (event) => listeners?.onKeyDown?.(event)}
         className={
           collapsed
-            ? 'sr-only rounded p-1 text-zinc-400 focus:not-sr-only focus:absolute focus:right-0.5 focus:top-0.5 focus:bg-zinc-900 focus:text-zinc-100 focus:ring-2 focus:ring-indigo-500'
-            : `mr-1 shrink-0 rounded p-1 text-zinc-500 transition-opacity hover:bg-zinc-800 hover:text-zinc-200 focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+            ? 'sr-only rounded p-1 text-zinc-500 focus:not-sr-only focus:absolute focus:right-0.5 focus:top-0.5 focus:bg-white focus:text-zinc-900 focus:ring-2 focus:ring-indigo-500 dark:text-zinc-400 dark:focus:bg-zinc-900 dark:focus:text-zinc-100'
+            : `mr-1 shrink-0 rounded p-1 text-zinc-400 transition-opacity hover:bg-zinc-200 hover:text-zinc-800 focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-200 ${
                 reorderDisabled
                   ? 'cursor-not-allowed opacity-0'
                   : 'cursor-grab opacity-0 active:cursor-grabbing group-hover:opacity-100'
@@ -128,9 +132,11 @@ export function Sidebar({
   collapsed,
   collapseDisabled = false,
   reorderDisabled = false,
+  telemetry,
   onSelectTab,
   onToggleCollapse,
   onReorderTabs,
+  onOpenCommandPalette,
 }: SidebarProps) {
   const { t } = useTranslation(['common', 'nav']);
 
@@ -195,13 +201,13 @@ export function Sidebar({
   return (
     <aside
       aria-label={t('nav:sidebar.coreSection')}
-      className={`flex shrink-0 flex-col border-r border-zinc-800 bg-zinc-950/90 transition-all duration-150 ${
+      className={`flex shrink-0 flex-col border-r border-zinc-200 bg-zinc-50 transition-all duration-150 dark:border-zinc-800 dark:bg-zinc-950/90 ${
         collapsed ? 'w-16' : 'w-60'
       }`}
     >
-      <div className="flex h-14 items-center justify-between border-b border-zinc-800/80 px-3">
+      <div className="flex h-14 items-center justify-between border-b border-zinc-200 px-3 dark:border-zinc-800/80">
         {!collapsed && (
-          <span className="truncate text-base font-semibold tracking-tight text-white">
+          <span className="truncate text-base font-semibold tracking-tight text-zinc-900 dark:text-white">
             {t('common:appName')}
           </span>
         )}
@@ -211,9 +217,32 @@ export function Sidebar({
           onClick={onToggleCollapse}
           title={collapsed ? t('nav:sidebar.expand') : t('nav:sidebar.collapse')}
           aria-label={collapsed ? t('nav:sidebar.expand') : t('nav:sidebar.collapse')}
-          className="ml-auto rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
+          className="ml-auto rounded-lg p-1.5 text-zinc-500 transition-colors hover:bg-zinc-200 hover:text-zinc-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
         >
           {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+        </button>
+      </div>
+
+      {/* Command Palette Trigger */}
+      <div className="px-2 pt-2">
+        <button
+          type="button"
+          onClick={onOpenCommandPalette}
+          title={t('common:commandPalette.triggerLabel')}
+          aria-label={t('common:commandPalette.triggerLabel')}
+          className={`flex w-full items-center gap-2 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-500 transition-colors hover:border-zinc-300 hover:text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200 ${
+            collapsed ? 'justify-center' : 'justify-between'
+          }`}
+        >
+          <span className="inline-flex items-center gap-2 truncate">
+            <Search className="h-3.5 w-3.5 shrink-0" />
+            {!collapsed && <span className="truncate">{t('common:commandPalette.triggerLabel')}</span>}
+          </span>
+          {!collapsed && (
+            <kbd className="rounded border border-zinc-200 bg-zinc-100 px-1 py-0.5 font-mono text-[10px] text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400">
+              {t('common:commandPalette.shortcut')}
+            </kbd>
+          )}
         </button>
       </div>
 
@@ -249,6 +278,8 @@ export function Sidebar({
           </SortableContext>
         </DndContext>
       </nav>
+
+      <TelemetryFooter telemetry={telemetry} collapsed={collapsed} />
     </aside>
   );
 }
