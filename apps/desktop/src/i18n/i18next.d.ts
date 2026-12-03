@@ -2,6 +2,7 @@ import 'i18next';
 import type commonEn from './locales/en/common.json';
 import type settingsEn from './locales/en/settings.json';
 import type errorsEn from './locales/en/errors.json';
+import type navEn from './locales/en/nav.json';
 
 declare module 'i18next' {
   interface CustomTypeOptions {
@@ -10,6 +11,7 @@ declare module 'i18next' {
       common: typeof commonEn;
       settings: typeof settingsEn;
       errors: typeof errorsEn;
+      nav: typeof navEn;
     };
   }
 }

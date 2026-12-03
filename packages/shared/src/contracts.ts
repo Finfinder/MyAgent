@@ -77,3 +77,30 @@ export const LanguagePreferencesSchema = z.object({
   aiLanguage: AiResponseLanguageSchema,
 });
 export type LanguagePreferences = z.infer<typeof LanguagePreferencesSchema>;
+
+/**
+ * Core navigation tab identifiers in default Unsloth-inspired order.
+ */
+export const CoreNavTabIdSchema = z.enum([
+  'models',
+  'chats',
+  'projects',
+  'images',
+  'video',
+  'translator',
+  'rag',
+  'agents',
+  'kanban',
+  'settings',
+]);
+export type CoreNavTabId = z.infer<typeof CoreNavTabIdSchema>;
+
+/**
+ * Persisted sidebar layout state (order, hidden tabs, compact/collapsed mode).
+ */
+export const SidebarLayoutSchema = z.object({
+  order: z.array(z.string().min(1)),
+  hiddenIds: z.array(z.string().min(1)),
+  collapsed: z.boolean(),
+});
+export type SidebarLayout = z.infer<typeof SidebarLayoutSchema>;

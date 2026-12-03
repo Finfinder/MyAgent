@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, RunEvent, State};
 
-use crate::db::LanguagePreferences;
+use crate::db::{LanguagePreferences, SidebarLayout};
 use crate::supervisor::{ProcessSupervisor, SidecarStatus};
 
 pub struct AppState {
@@ -48,6 +48,22 @@ fn set_language_preferences(
     let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
     db::set_language_preferences(&mut conn, &preferences).map_err(|e| e.to_string())?;
     Ok(preferences)
+}
+
+#[tauri::command]
+fn get_sidebar_layout(state: State<'_, AppState>) -> Result<SidebarLayout, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    db::get_sidebar_layout(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_sidebar_layout(
+    state: State<'_, AppState>,
+    layout: SidebarLayout,
+) -> Result<SidebarLayout, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    db::set_sidebar_layout(&conn, &layout).map_err(|e| e.to_string())?;
+    Ok(layout)
 }
 
 #[tauri::command]
@@ -133,6 +149,8 @@ pub fn run() {
             get_bootstrap_info,
             get_language_preferences,
             set_language_preferences,
+            get_sidebar_layout,
+            set_sidebar_layout,
             ping_engine
         ])
         .build(tauri::generate_context!())

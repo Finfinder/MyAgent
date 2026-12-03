@@ -1,0 +1,84 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  CORE_NAV_TABS,
+  DEFAULT_TAB_ORDER,
+  NavRegistry,
+  createDefaultSidebarLayout,
+  toggleTabVisibility,
+} from '../src/navigation/NavRegistry';
+
+describe('NavRegistry', () => {
+  it('registers all 10 core tabs in default Unsloth-inspired order', () => {
+    const registry = new NavRegistry();
+    const layout = createDefaultSidebarLayout();
+    const tabs = registry.resolveVisibleTabs(layout);
+
+    expect(tabs).toHaveLength(10);
+    expect(tabs.map((t) => t.id)).toEqual([
+      'models',
+      'chats',
+      'projects',
+      'images',
+      'video',
+      'translator',
+      'rag',
+      'agents',
+      'kanban',
+      'settings',
+    ]);
+    expect(DEFAULT_TAB_ORDER).toHaveLength(CORE_NAV_TABS.length);
+  });
+
+  it('supports dynamic plugin tab registration, subscription, and unregistration', () => {
+    const registry = new NavRegistry();
+    const listener = vi.fn();
+    const unsubscribe = registry.subscribe(listener);
+
+    const unregister = registry.registerPluginTab({
+      id: 'training',
+      pluginId: 'unsloth-trainer',
+      label: 'Training',
+    });
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    const tabs = registry.resolveVisibleTabs(createDefaultSidebarLayout());
+    expect(tabs.map((t) => t.id)).toContain('training');
+
+    unregister();
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(registry.resolveVisibleTabs(createDefaultSidebarLayout()).map((t) => t.id)).not.toContain(
+      'training',
+    );
+    unsubscribe();
+  });
+
+  it('prevents plugins from overriding core tab ids', () => {
+    const registry = new NavRegistry();
+    expect(() =>
+      registry.registerPluginTab({
+        id: 'models',
+        pluginId: 'malicious-plugin',
+        label: 'Fake Models',
+      }),
+    ).toThrow(/Cannot override core tab id/);
+  });
+
+  it('toggles visibility for hideable tabs, protects settings, and resets to default', () => {
+    const registry = new NavRegistry();
+    let layout = createDefaultSidebarLayout();
+
+    const videoTab = registry.getTab('video')!;
+    const settingsTab = registry.getTab('settings')!;
+
+    layout = toggleTabVisibility(layout, videoTab);
+    expect(registry.resolveVisibleTabs(layout).map((t) => t.id)).not.toContain('video');
+
+    // Settings cannot be hidden
+    layout = toggleTabVisibility(layout, settingsTab);
+    expect(registry.resolveVisibleTabs(layout).map((t) => t.id)).toContain('settings');
+
+    // Reset restores all 10 tabs and default order
+    const reset = createDefaultSidebarLayout();
+    expect(registry.resolveVisibleTabs(reset).map((t) => t.id)).toEqual(DEFAULT_TAB_ORDER);
+  });
+});

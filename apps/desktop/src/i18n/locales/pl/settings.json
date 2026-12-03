@@ -12,5 +12,14 @@
       "auto": "Dopasuj do języka interfejsu (Auto)"
     },
     "savedNotice": "Preferencje językowe zapisane w SQLite."
+  },
+  "sidebar": {
+    "sectionTitle": "Układ menu bocznego",
+    "sectionDescription": "Wybierz widoczne zakładki lub przywróć domyślną kolejność menu.",
+    "resetButton": "Przywróć domyślny układ",
+    "requiredBadge": "Wymagana",
+    "visibleLabel": "Widoczna",
+    "hiddenLabel": "Ukryta",
+    "savedNotice": "Układ menu zapisany w SQLite."
   }
 }

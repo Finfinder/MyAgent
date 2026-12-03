@@ -5,21 +5,25 @@ import type { SupportedLanguage } from '@myagent/shared';
 import commonPl from './locales/pl/common.json';
 import settingsPl from './locales/pl/settings.json';
 import errorsPl from './locales/pl/errors.json';
+import navPl from './locales/pl/nav.json';
 
 import commonEn from './locales/en/common.json';
 import settingsEn from './locales/en/settings.json';
 import errorsEn from './locales/en/errors.json';
+import navEn from './locales/en/nav.json';
 
 export const resources = {
   pl: {
     common: commonPl,
     settings: settingsPl,
     errors: errorsPl,
+    nav: navPl,
   },
   en: {
     common: commonEn,
     settings: settingsEn,
     errors: errorsEn,
+    nav: navEn,
   },
 } as const;
 
@@ -37,7 +41,7 @@ export function initI18n(initialLanguage: SupportedLanguage = 'pl'): I18nInstanc
       fallbackLng: 'en',
       supportedLngs: [...supportedLanguages],
       defaultNS,
-      ns: ['common', 'settings', 'errors'],
+      ns: ['common', 'settings', 'errors', 'nav'],
       interpolation: {
         escapeValue: false,
       },
