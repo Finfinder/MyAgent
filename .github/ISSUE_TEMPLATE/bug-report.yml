@@ -1,0 +1,113 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in MyAgent
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description
+      description: A clear and concise description of what the bug is.
+      placeholder: Describe what happened...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Application Version
+      description: Which version or commit of MyAgent are you using?
+      placeholder: "e.g. 0.0.1, commit a233d72"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: affected-area
+    attributes:
+      label: Affected Area
+      description: Which part of the application is affected?
+      options:
+        - Models (llama.cpp / Hugging Face / OmniRoute Gateway)
+        - Chats & Projects
+        - Images / Video / Translator
+        - RAG (Knowledge Base)
+        - Agents & Kanban Board
+        - Memory, Skills (SKILL.md) & Dreaming
+        - CLI / IDE Bridges (OpenCode, Hermes, VS Code, MCP)
+        - Security (Credential Vault / FS Guard / Sandbox)
+        - UI / Sidebar / i18n (PL/EN)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+        - Ubuntu / Debian
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: runtime-versions
+    attributes:
+      label: Node.js, pnpm & Rust Versions
+      description: If running from source, specify your toolchain versions.
+      placeholder: "e.g. Node 24.15.0, pnpm 12.25.1, rustc 1.97.1"
+    validations:
+      required: false
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Step-by-step instructions to reproduce the issue.
+      placeholder: |
+        1. Go to '...'
+        2. Click on '...'
+        3. See error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior
+      description: What actually happened?
+    validations:
+      required: true
+
+  - type: markdown
+    attributes:
+      value: |
+        > **Security Warning:** Do NOT paste API keys, OAuth tokens, passwords, or private credentials. Redact sensitive paths and tokens before pasting logs or screenshots.
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console / Sidecar / Tauri Log Output
+      description: Paste any relevant errors from DevTools, engine sidecar logs, or Rust output.
+      render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional Context
+      description: Add any other context, hardware specs (GPU/VRAM), or screenshots.
+    validations:
+      required: false

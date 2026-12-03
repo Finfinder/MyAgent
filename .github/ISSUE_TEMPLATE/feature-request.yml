@@ -1,0 +1,57 @@
+name: Feature Request
+description: Suggest an idea, enhancement, or new feature for MyAgent
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: category
+    attributes:
+      label: Feature Category
+      description: What area of the project does this feature relate to?
+      options:
+        - Models & Multi-Provider Routing (llama.cpp / OmniRoute)
+        - Chats & Projects
+        - Images / Video / Translator
+        - RAG (Knowledge Base)
+        - Agents & Kanban Board
+        - Memory, Skills (SKILL.md), Plugins & Dreaming
+        - CLI / IDE Bridges (OpenCode, Hermes, VS Code, MCP)
+        - Security, Credential Vault & Sandboxing
+        - Cloud Drives, Email & Authenticated Web Connectors
+        - UI / UX, Drag-and-Drop & i18n (PL/EN)
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: Describe the problem you are trying to solve or the workflow you want to enable.
+      placeholder: "I want MyAgent to..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe the solution or feature behavior you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Describe any alternative workflows, plugins, or external tools you have evaluated.
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: Attach mockups, screenshots, or relevant references.
+    validations:
+      required: false
