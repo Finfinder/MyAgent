@@ -1,0 +1,361 @@
+import type { Page } from '@playwright/test';
+
+export interface MockVaultEntryRecord {
+  id: string;
+  handle: string;
+  entryType: 'api_key' | 'oauth_token' | 'smtp_imap' | 'cloud_storage' | 'website_login';
+  name: string;
+  serviceUrl: string | null;
+  createdAt: string;
+  updatedAt: string;
+  secrets: Record<string, string>;
+}
+
+export interface MockTauriState {
+  preferences: {
+    uiLanguage: 'pl' | 'en';
+    aiLanguage: 'auto' | 'pl' | 'en';
+  };
+  sidebarLayout: {
+    order: string[];
+    hiddenIds: string[];
+    collapsed: boolean;
+  };
+  appSettings: {
+    theme: 'dark' | 'light';
+    computeBackend: 'auto' | 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu';
+    vramLimitGb: number | null;
+  };
+  vault: {
+    locked: boolean;
+    protectionMode: 'os_keychain' | 'master_password' | 'windows_hello';
+    masterPassword: string | null;
+    windowsHelloAvailable: boolean;
+    nextEntryId: number;
+    entries: MockVaultEntryRecord[];
+  };
+  invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }>;
+}
+
+export interface TauriMockOverrides {
+  uiLanguage?: 'pl' | 'en';
+  theme?: 'dark' | 'light';
+  windowsHelloAvailable?: boolean;
+}
+
+/**
+ * Installs a deterministic, stateful Tauri v2 IPC mock (`window.__TAURI_INTERNALS__`)
+ * before the desktop React bundle boots. State persists in `sessionStorage` so E2E
+ * tests can verify full persistence across `page.reload()`.
+ */
+export async function installTauriMock(
+  page: Page,
+  overrides: TauriMockOverrides = {},
+): Promise<void> {
+  await page.addInitScript((opts: TauriMockOverrides) => {
+    const STORAGE_KEY = '__myagent_e2e_mock_state__';
+
+    const defaultState: MockTauriState = {
+      preferences: {
+        uiLanguage: opts.uiLanguage ?? 'pl',
+        aiLanguage: 'auto',
+      },
+      sidebarLayout: {
+        order: [
+          'models',
+          'chats',
+          'projects',
+          'images',
+          'video',
+          'translator',
+          'rag',
+          'agents',
+          'kanban',
+          'settings',
+        ],
+        hiddenIds: [],
+        collapsed: false,
+      },
+      appSettings: {
+        theme: opts.theme ?? 'dark',
+        computeBackend: 'auto',
+        vramLimitGb: null,
+      },
+      vault: {
+        locked: false,
+        protectionMode: 'os_keychain',
+        masterPassword: null,
+        windowsHelloAvailable: opts.windowsHelloAvailable ?? true,
+        nextEntryId: 1,
+        entries: [],
+      },
+      invokedCommands: [],
+    };
+
+    const loadState = (): MockTauriState => {
+      try {
+        const raw = window.sessionStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          return JSON.parse(raw) as MockTauriState;
+        }
+      } catch {
+        // Fallback to default state.
+      }
+      window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(defaultState));
+      return structuredClone(defaultState);
+    };
+
+    const saveState = (next: MockTauriState) => {
+      window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      (window as unknown as { __MYAGENT_MOCK_STATE__?: MockTauriState }).__MYAGENT_MOCK_STATE__ =
+        next;
+    };
+
+    const state = loadState();
+    saveState(state);
+
+    const makeVaultStatus = () => ({
+      locked: state.vault.locked,
+      protectionMode: state.vault.protectionMode,
+      entryCount: state.vault.entries.length,
+      windowsHelloAvailable: state.vault.windowsHelloAvailable,
+    });
+
+    const invoke = async (cmd: string, args: Record<string, unknown> = {}): Promise<unknown> => {
+      state.invokedCommands.push({ cmd, args: structuredClone(args) });
+
+      switch (cmd) {
+        case 'get_bootstrap_info':
+          return {
+            dataDir: 'C:\\Users\\Test\\AppData\\Roaming\\MyAgent',
+            dbPath: 'C:\\Users\\Test\\AppData\\Roaming\\MyAgent\\myagent.db',
+            sidecar: {
+              running: true,
+              port: 48291,
+              pid: 4242,
+              restartCount: 0,
+              lastError: null,
+            },
+          };
+
+        case 'ping_engine':
+          return {
+            status: 'ok',
+            version: '0.1.0',
+            pid: 4242,
+            uptimeSeconds: 12,
+            dataDir: 'C:\\Users\\Test\\AppData\\Roaming\\MyAgent',
+            timestamp: '2026-12-03T15:00:00.000Z',
+          };
+
+        case 'get_hardware_telemetry':
+          return {
+            cpuUsagePercent: 24.5,
+            cpuTemperatureCelsius: 54.0,
+            cpuTemperatureSource: 'hwinfo',
+            ramUsedMb: 16384,
+            ramTotalMb: 65536,
+            gpus: [
+              {
+                name: 'NVIDIA GeForce RTX 4090',
+                utilizationPercent: 42.0,
+                vramUsedMb: 6144,
+                vramTotalMb: 24576,
+                temperatureCelsius: 62.0,
+                source: 'nvidia-smi',
+              },
+            ],
+            sampledAtEpochMs: Date.now(),
+          };
+
+        case 'get_language_preferences':
+          return structuredClone(state.preferences);
+
+        case 'set_language_preferences': {
+          const prefs = args.preferences as MockTauriState['preferences'];
+          state.preferences = structuredClone(prefs);
+          saveState(state);
+          return structuredClone(state.preferences);
+        }
+
+        case 'get_sidebar_layout':
+          return structuredClone(state.sidebarLayout);
+
+        case 'set_sidebar_layout': {
+          const layout = args.layout as MockTauriState['sidebarLayout'];
+          state.sidebarLayout = structuredClone(layout);
+          saveState(state);
+          return structuredClone(state.sidebarLayout);
+        }
+
+        case 'get_app_settings':
+          return structuredClone(state.appSettings);
+
+        case 'set_app_settings': {
+          const settings = args.settings as MockTauriState['appSettings'];
+          state.appSettings = structuredClone(settings);
+          saveState(state);
+          return structuredClone(state.appSettings);
+        }
+
+        case 'get_vault_status':
+          return makeVaultStatus();
+
+        case 'list_vault_entries':
+          return state.vault.entries.map((entry) => ({
+            id: entry.id,
+            handle: entry.handle,
+            entryType: entry.entryType,
+            name: entry.name,
+            serviceUrl: entry.serviceUrl,
+            createdAt: entry.createdAt,
+            updatedAt: entry.updatedAt,
+          }));
+
+        case 'create_vault_entry': {
+          if (state.vault.locked) {
+            throw new Error('Vault is locked');
+          }
+          const input = args.input as {
+            entryType: MockVaultEntryRecord['entryType'];
+            name: string;
+            serviceUrl: string | null;
+            secrets: Record<string, string>;
+          };
+          const existingIds = new Set(state.vault.entries.map((entry) => entry.id));
+          let seq = state.vault.nextEntryId;
+          while (existingIds.has(`entry-${seq}`)) {
+            seq += 1;
+          }
+          const id = `entry-${seq}`;
+          state.vault.nextEntryId = seq + 1;
+          const now = '2026-12-03 15:00:00';
+          const record: MockVaultEntryRecord = {
+            id,
+            handle: `vault://${id}`,
+            entryType: input.entryType,
+            name: input.name.trim(),
+            serviceUrl: input.serviceUrl,
+            createdAt: now,
+            updatedAt: now,
+            secrets: structuredClone(input.secrets),
+          };
+          state.vault.entries.unshift(record);
+          saveState(state);
+          return {
+            id: record.id,
+            handle: record.handle,
+            entryType: record.entryType,
+            name: record.name,
+            serviceUrl: record.serviceUrl,
+            createdAt: record.createdAt,
+            updatedAt: record.updatedAt,
+          };
+        }
+
+        case 'delete_vault_entry': {
+          if (state.vault.locked) {
+            throw new Error('Vault is locked');
+          }
+          const id = String(args.id ?? '');
+          const idx = state.vault.entries.findIndex((entry) => entry.id === id);
+          if (idx === -1) {
+            throw new Error(`Vault entry not found: ${id}`);
+          }
+          state.vault.entries.splice(idx, 1);
+          saveState(state);
+          return null;
+        }
+
+        case 'lock_vault':
+          state.vault.locked = true;
+          saveState(state);
+          return makeVaultStatus();
+
+        case 'unlock_vault': {
+          if (state.vault.protectionMode === 'master_password') {
+            const password = args.masterPassword as string | null;
+            if (!password || password !== state.vault.masterPassword) {
+              throw new Error(
+                'Authentication failed: invalid master password or verification rejected',
+              );
+            }
+          }
+          state.vault.locked = false;
+          saveState(state);
+          return makeVaultStatus();
+        }
+
+        case 'set_vault_master_password': {
+          if (state.vault.locked) {
+            throw new Error('Vault is locked');
+          }
+          const newPassword = String(args.newPassword ?? '');
+          const currentPassword = args.currentPassword as string | null;
+          if (newPassword.length < 8) {
+            throw new Error('Invalid vault input: master password must be at least 8 characters');
+          }
+          if (
+            state.vault.protectionMode === 'master_password' &&
+            currentPassword !== state.vault.masterPassword
+          ) {
+            throw new Error(
+              'Authentication failed: invalid master password or verification rejected',
+            );
+          }
+          state.vault.protectionMode = 'master_password';
+          state.vault.masterPassword = newPassword;
+          saveState(state);
+          return makeVaultStatus();
+        }
+
+        case 'disable_vault_master_password': {
+          const currentPassword = String(args.currentPassword ?? '');
+          if (
+            state.vault.protectionMode !== 'master_password' ||
+            currentPassword !== state.vault.masterPassword
+          ) {
+            throw new Error(
+              'Authentication failed: invalid master password or verification rejected',
+            );
+          }
+          state.vault.protectionMode = 'os_keychain';
+          state.vault.masterPassword = null;
+          state.vault.locked = false;
+          saveState(state);
+          return makeVaultStatus();
+        }
+
+        case 'set_vault_windows_hello': {
+          if (state.vault.locked) {
+            throw new Error('Vault is locked');
+          }
+          if (state.vault.protectionMode === 'master_password') {
+            throw new Error('disable master password before changing Windows Hello mode');
+          }
+          const enabled = Boolean(args.enabled);
+          if (enabled && !state.vault.windowsHelloAvailable) {
+            throw new Error('Windows Hello is not available on this device');
+          }
+          state.vault.protectionMode = enabled ? 'windows_hello' : 'os_keychain';
+          saveState(state);
+          return makeVaultStatus();
+        }
+
+        default:
+          throw new Error(`Unhandled mocked Tauri IPC command: ${cmd}`);
+      }
+    };
+
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke,
+      transformCallback: () => 1,
+    };
+  }, overrides);
+}
+
+export async function readMockState(page: Page): Promise<MockTauriState> {
+  return page.evaluate(
+    () => (window as unknown as { __MYAGENT_MOCK_STATE__: MockTauriState }).__MYAGENT_MOCK_STATE__,
+  );
+}

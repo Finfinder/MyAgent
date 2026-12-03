@@ -4,7 +4,14 @@ import i18next from 'eslint-plugin-i18next';
 
 export default tseslint.config(
   {
-    ignores: ['**/dist/**', '**/target/**', '**/node_modules/**', 'apps/desktop/src-tauri/gen/**'],
+    ignores: [
+      '**/dist/**',
+      '**/target/**',
+      '**/node_modules/**',
+      '**/playwright-report/**',
+      '**/test-results/**',
+      'apps/desktop/src-tauri/gen/**',
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
