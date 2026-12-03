@@ -42,6 +42,20 @@ export interface MockShadowBackupRecord {
   restoredAt: string | null;
 }
 
+export interface MockHitlApprovalRecord {
+  id: string;
+  actor: string;
+  dialect: 'powershell' | 'bash' | 'cmd';
+  command: string;
+  workingDir: string | null;
+  riskLevel: 'read' | 'write' | 'network' | 'destructive';
+  reasons: string[];
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  decisionNote: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
 export interface MockTauriState {
   preferences: {
     uiLanguage: 'pl' | 'en';
@@ -69,6 +83,11 @@ export interface MockTauriState {
     nextPolicyId: number;
     rules: MockFsPolicyRecord[];
     backups: MockShadowBackupRecord[];
+    ntfsDenyDelete: Record<string, boolean>;
+  };
+  hitl: {
+    nextApprovalId: number;
+    approvals: MockHitlApprovalRecord[];
   };
   auditLogs: MockAuditLogRecord[];
   invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }>;
@@ -131,6 +150,11 @@ export async function installTauriMock(
         nextPolicyId: 1,
         rules: [],
         backups: opts.initialShadowBackups ?? [],
+        ntfsDenyDelete: {},
+      },
+      hitl: {
+        nextApprovalId: 1,
+        approvals: [],
       },
       auditLogs: [],
       invokedCommands: [],
@@ -460,6 +484,11 @@ export async function installTauriMock(
           if (idx === -1) {
             throw new Error(`Policy not found: ${id}`);
           }
+          if (state.fsPolicies.ntfsDenyDelete[id]) {
+            throw new Error(
+              'Disable Windows NTFS DENY Delete protection before removing this folder policy',
+            );
+          }
           const removed = state.fsPolicies.rules[idx];
           state.fsPolicies.rules.splice(idx, 1);
           appendAudit('user', 'fs.policy.delete', removed.rootPath, 'ok', removed.tier);
@@ -483,6 +512,186 @@ export async function installTauriMock(
           appendAudit('user', 'fs.backup.restore', backup.originalPath, 'ok', backup.id);
           saveState(state);
           return structuredClone(backup);
+        }
+
+        case 'get_fs_policy_ntfs_deny_delete': {
+          const policyId = String(args.policyId ?? '');
+          const rule = state.fsPolicies.rules.find((r) => r.id === policyId);
+          if (!rule) {
+            throw new Error(`Policy not found: ${policyId}`);
+          }
+          const active = Boolean(state.fsPolicies.ntfsDenyDelete[policyId]);
+          return {
+            supported: true,
+            policyId: rule.id,
+            rootPath: rule.rootPath,
+            denyDeleteActive: active,
+            details: active ? 'Windows NTFS DENY (DE,DC) ACE active' : 'No DENY Delete ACE',
+          };
+        }
+
+        case 'set_fs_policy_ntfs_deny_delete': {
+          const policyId = String(args.policyId ?? '');
+          const enabled = Boolean(args.enabled);
+          const rule = state.fsPolicies.rules.find((r) => r.id === policyId);
+          if (!rule) {
+            throw new Error(`Policy not found: ${policyId}`);
+          }
+          if (enabled && rule.tier === 'full') {
+            throw new Error(
+              'NTFS DENY Delete is only applicable to RO or RW-NoDelete policy folders',
+            );
+          }
+          state.fsPolicies.ntfsDenyDelete[policyId] = enabled;
+          appendAudit(
+            'user',
+            enabled ? 'fs.acl.deny_delete_enable' : 'fs.acl.deny_delete_disable',
+            rule.rootPath,
+            'ok',
+            rule.tier,
+          );
+          saveState(state);
+          return {
+            supported: true,
+            policyId: rule.id,
+            rootPath: rule.rootPath,
+            denyDeleteActive: enabled,
+            details: enabled
+              ? 'Applied Windows NTFS DENY (OI)(CI)(DE,DC) ACE'
+              : 'Removed app-owned Windows NTFS DENY (OI)(CI)(DE,DC) ACE',
+          };
+        }
+
+        case 'submit_shell_command':
+        case 'evaluate_shell_command': {
+          const dialect = args.dialect as MockHitlApprovalRecord['dialect'];
+          const rawCommand = String(args.command ?? '').trim();
+          const workingDir =
+            typeof args.workingDir === 'string' && args.workingDir.trim()
+              ? args.workingDir.trim()
+              : null;
+
+          const matchedRule = workingDir
+            ? state.fsPolicies.rules.find((r) =>
+                workingDir.toLowerCase().startsWith(r.rootPath.toLowerCase()),
+              )
+            : undefined;
+          const effectivePolicyTier = matchedRule?.tier ?? null;
+
+          const lower = rawCommand.toLowerCase();
+          let riskLevel: MockHitlApprovalRecord['riskLevel'] = 'read';
+          const reasons: string[] = [];
+          const detectedCommands: string[] = [];
+
+          if (
+            lower.includes('remove-item') ||
+            /\brm\b/.test(lower) ||
+            /\bdel\b/.test(lower) ||
+            lower.includes('git clean -fd') ||
+            lower.includes('format-volume')
+          ) {
+            riskLevel = 'destructive';
+            reasons.push('destructive_command:remove-item');
+            detectedCommands.push('remove-item');
+          } else if (lower.includes('curl') || lower.includes('invoke-webrequest')) {
+            riskLevel = 'network';
+            reasons.push('network_command:curl');
+            detectedCommands.push('curl');
+          } else if (lower.includes('new-item') || lower.includes('set-content')) {
+            riskLevel = 'write';
+            reasons.push('write_command:set-content');
+            detectedCommands.push('set-content');
+          } else {
+            detectedCommands.push(lower.split(/\s+/)[0] ?? 'cmd');
+          }
+
+          let decision: 'allow' | 'require_approval' | 'block' = 'allow';
+          if (effectivePolicyTier === 'ro' && riskLevel !== 'read') {
+            decision = 'block';
+            reasons.push('ro_policy_blocks_mutation');
+          } else if (effectivePolicyTier === 'rw_no_delete' && riskLevel === 'destructive') {
+            decision = 'block';
+            reasons.push('rw_no_delete_blocks_delete');
+          } else if (riskLevel === 'network' || riskLevel === 'destructive') {
+            decision = 'require_approval';
+          }
+
+          const assessment = {
+            command: rawCommand,
+            dialect,
+            workingDir,
+            effectivePolicyTier,
+            riskLevel,
+            decision,
+            reasons,
+            detectedCommands,
+          };
+
+          if (cmd === 'evaluate_shell_command') {
+            return assessment;
+          }
+
+          let approval: MockHitlApprovalRecord | null = null;
+          if (decision === 'require_approval') {
+            const id = `hitl-${state.hitl.nextApprovalId}`;
+            state.hitl.nextApprovalId += 1;
+            approval = {
+              id,
+              actor: 'user',
+              dialect,
+              command: rawCommand,
+              workingDir,
+              riskLevel,
+              reasons,
+              status: 'pending',
+              decisionNote: null,
+              createdAt: '2026-12-03 20:30:00',
+              decidedAt: null,
+            };
+            state.hitl.approvals.unshift(approval);
+            appendAudit('user', 'command.hitl_queued', rawCommand, 'pending', reasons.join(','));
+          } else {
+            appendAudit(
+              'user',
+              'command.evaluate',
+              rawCommand,
+              decision === 'block' ? 'denied' : 'ok',
+              reasons.join(','),
+            );
+          }
+          saveState(state);
+          return { assessment, approval };
+        }
+
+        case 'list_hitl_approvals': {
+          const statusFilter =
+            typeof args.statusFilter === 'string' && args.statusFilter ? args.statusFilter : null;
+          const limit =
+            typeof args.limit === 'number' ? Math.max(1, Math.min(200, args.limit)) : 50;
+          const filtered = statusFilter
+            ? state.hitl.approvals.filter((a) => a.status === statusFilter)
+            : state.hitl.approvals;
+          return structuredClone(filtered.slice(0, limit));
+        }
+
+        case 'decide_hitl_approval': {
+          const approvalId = String(args.approvalId ?? '');
+          const approved = Boolean(args.approved);
+          const req = state.hitl.approvals.find((a) => a.id === approvalId);
+          if (!req || req.status !== 'pending') {
+            throw new Error(`HITL approval '${approvalId}' cannot be decided`);
+          }
+          req.status = approved ? 'approved' : 'rejected';
+          req.decidedAt = '2026-12-03 20:31:00';
+          appendAudit(
+            'user',
+            approved ? 'command.hitl_approve' : 'command.hitl_reject',
+            req.command,
+            req.status,
+            req.id,
+          );
+          saveState(state);
+          return structuredClone(req);
         }
 
         case 'set_vault_master_password': {

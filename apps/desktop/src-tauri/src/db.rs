@@ -171,6 +171,29 @@ CREATE TABLE IF NOT EXISTS fs_shadow_backups (
 );
 "#;
 
+const MIGRATION_005: &str = r#"
+CREATE TABLE IF NOT EXISTS hitl_approvals (
+    id TEXT PRIMARY KEY,
+    actor TEXT NOT NULL,
+    dialect TEXT NOT NULL CHECK (dialect IN ('powershell', 'bash', 'cmd')),
+    command TEXT NOT NULL,
+    working_dir TEXT,
+    risk_level TEXT NOT NULL CHECK (risk_level IN ('read', 'write', 'network', 'destructive')),
+    reasons_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'expired')) DEFAULT 'pending',
+    decision_note TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    decided_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS fs_policy_ntfs_acls (
+    policy_id TEXT PRIMARY KEY REFERENCES fs_policy_rules(id) ON DELETE RESTRICT,
+    user_sid TEXT NOT NULL,
+    managed_ace TEXT NOT NULL DEFAULT '(OI)(CI)(DENY)(DE,DC)',
+    enabled_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+"#;
+
 /// Opens the SQLite database in WAL mode and runs pending schema migrations.
 pub fn init_database(db_path: &Path) -> Result<Connection, DbError> {
     let conn = Connection::open(db_path)?;
@@ -239,6 +262,20 @@ fn run_migrations(conn: &Connection) -> Result<(), DbError> {
         conn.execute(
             "INSERT INTO schema_migrations (version) VALUES (?1)",
             [4_i64],
+        )?;
+    }
+
+    let v5_applied: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = 5",
+        [],
+        |row| row.get(0),
+    )?;
+
+    if v5_applied == 0 {
+        conn.execute_batch(MIGRATION_005)?;
+        conn.execute(
+            "INSERT INTO schema_migrations (version) VALUES (?1)",
+            [5_i64],
         )?;
     }
 
@@ -496,7 +533,7 @@ mod tests {
                 row.get(0)
             })
             .expect("count migrations");
-        assert_eq!(count, 4);
+        assert_eq!(count, 5);
 
         // Verify audit_logs immutability triggers block UPDATE and DELETE
         record_audit_log(&conn2, "test", "audit.check", None, "ok", None)

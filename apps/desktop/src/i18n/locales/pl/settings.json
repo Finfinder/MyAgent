@@ -167,6 +167,51 @@
     "backupReasons": {
       "pre_write": "Kopia przed zapisem",
       "soft_delete": "Kopia przed usunięciem"
+    },
+    "ntfsAclToggleLabel": "Przełącz ochronę NTFS DENY Delete dla {{path}}",
+    "ntfsAclEnable": "NTFS DENY Delete",
+    "ntfsAclActive": "NTFS ACL Aktywne",
+    "ntfsAclDisableBeforeDelete": "Wyłącz ochronę NTFS DENY Delete przed usunięciem tej reguły folderu"
+  },
+  "commandGuard": {
+    "sectionTitle": "Strażnik komend AST i kolejka HITL",
+    "sectionDescription": "Parser AST dla PowerShell / Bash / Cmd klasyfikuje ryzyko komend, twardo blokuje usuwanie pod RW-NoDelete i kieruje operacje wysokiego ryzyka do kolejki zatwierdzania Human-in-the-Loop (HITL).",
+    "pendingCount": "Oczekujące HITL: {{count}}",
+    "dialectLabel": "Powłoka",
+    "workingDirLabel": "Katalog roboczy (opcjonalnie)",
+    "workingDirPlaceholder": "np. C:\\Projekty\\MojaAplikacja",
+    "commandLabel": "Polecenie powłoki do oceny / wysłania",
+    "commandPlaceholder": "np. Remove-Item notes.md lub curl https://api.example.com",
+    "evaluateButton": "Oceń i wyślij",
+    "hitlQueueTitle": "Kolejka zatwierdzania Human-in-the-Loop (HITL)",
+    "emptyHitlQueue": "Brak oczekujących lub historycznych żądań HITL.",
+    "hitlWorkingDir": "Katalog roboczy: {{path}}",
+    "hitlWorkingDirUnspecified": "Katalog roboczy: (nie określono)",
+    "approveButton": "Zatwierdź",
+    "rejectButton": "Odrzuć",
+    "approveAriaLabel": "Zatwierdź polecenie {{command}}",
+    "rejectAriaLabel": "Odrzuć polecenie {{command}}",
+    "dialects": {
+      "powershell": "PowerShell",
+      "bash": "Bash / POSIX",
+      "cmd": "Windows Cmd"
+    },
+    "riskLevels": {
+      "read": "Odczyt (Read)",
+      "write": "Zapis (Write)",
+      "network": "Sieć (Network)",
+      "destructive": "Destrukcyjne (Destructive)"
+    },
+    "decisions": {
+      "allow": "Dozwolone",
+      "require_approval": "Wymaga HITL",
+      "block": "Zablokowane"
+    },
+    "statuses": {
+      "pending": "Oczekuje",
+      "approved": "Zatwierdzone",
+      "rejected": "Odrzucone",
+      "expired": "Wygasłe"
     }
   }
 }

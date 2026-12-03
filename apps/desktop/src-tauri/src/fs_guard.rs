@@ -292,6 +292,27 @@ impl FsPolicyGuard {
     pub fn delete_policy(&self, conn: &mut Connection, id: &str) -> Result<(), FsGuardError> {
         let existing =
             load_policy_by_id(conn, id)?.ok_or_else(|| FsGuardError::NotFound(id.to_string()))?;
+        let managed_acl_active: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM fs_policy_ntfs_acls WHERE policy_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if managed_acl_active > 0 {
+            let _ = db::record_audit_log(
+                conn,
+                "user",
+                "fs.policy.delete",
+                Some(&existing.root_path),
+                "denied",
+                Some("ntfs_acl_active"),
+            );
+            return Err(FsGuardError::InvalidInput(
+                "Disable Windows NTFS DENY Delete protection before removing this folder policy"
+                    .to_string(),
+            ));
+        }
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM fs_policy_rules WHERE id = ?1", [id])?;
         db::record_audit_log(
@@ -471,6 +492,82 @@ impl FsPolicyGuard {
 
         load_backup_by_id(conn, backup_id)?
             .ok_or_else(|| FsGuardError::NotFound(backup_id.to_string()))
+    }
+
+    /// Resolves the longest-prefix validated policy covering `raw_path`, if any.
+    /// Used by the Shell AST Command Guard to enforce `RO` and `RW-NoDelete` rules.
+    pub fn effective_policy_for_path(
+        &self,
+        conn: &Connection,
+        raw_path: &Path,
+    ) -> Result<Option<FsPolicyRule>, FsGuardError> {
+        let Ok((resolved_path, _)) = resolve_path_preserving_leaf(raw_path, true) else {
+            return Ok(None);
+        };
+        let policies = self.list_policies(conn)?;
+        let mut best: Option<(usize, FsPolicyRule)> = None;
+        for policy in policies {
+            let persisted_root = Path::new(&policy.root_path);
+            if !is_path_within(&resolved_path, persisted_root) {
+                continue;
+            }
+            if let Ok(valid_canon) = validate_persisted_policy_root(&policy) {
+                let depth = valid_canon.components().count();
+                if best.as_ref().is_none_or(|(d, _)| depth > *d) {
+                    best = Some((depth, policy));
+                }
+            }
+        }
+        Ok(best.map(|(_, p)| p))
+    }
+
+    /// Returns all validated persisted policies whose root is strictly inside `raw_path`
+    /// (i.e. `raw_path` is an ancestor of that nested policy root).
+    pub fn descendant_policies_for_path(
+        &self,
+        conn: &Connection,
+        raw_path: &Path,
+    ) -> Result<Vec<FsPolicyRule>, FsGuardError> {
+        let Ok((resolved_path, _)) = resolve_path_preserving_leaf(raw_path, true) else {
+            return Ok(Vec::new());
+        };
+        let policies = self.list_policies(conn)?;
+        let mut matches = Vec::new();
+        for policy in policies {
+            let Ok(valid_canon) = validate_persisted_policy_root(&policy) else {
+                continue;
+            };
+            if valid_canon != resolved_path && is_path_within(&valid_canon, &resolved_path) {
+                matches.push(policy);
+            }
+        }
+        Ok(matches)
+    }
+
+    /// Returns true if `raw_path` resolves inside `.myagent` or is an ancestor of `.myagent`.
+    pub fn is_protected_data_path(&self, raw_path: &Path, include_ancestors: bool) -> bool {
+        let Ok((resolved_path, _)) = resolve_path_preserving_leaf(raw_path, true) else {
+            return false;
+        };
+        if is_path_within(&resolved_path, &self.canonical_data_dir) {
+            return true;
+        }
+        include_ancestors && is_path_within(&self.canonical_data_dir, &resolved_path)
+    }
+
+    /// Loads and validates a persisted policy root by ID (ensuring it has not been replaced with a symlink).
+    pub fn get_validated_policy_by_id(
+        &self,
+        conn: &Connection,
+        policy_id: &str,
+    ) -> Result<(FsPolicyRule, PathBuf), FsGuardError> {
+        let policy = load_policy_by_id(conn, policy_id)?
+            .ok_or_else(|| FsGuardError::NotFound(policy_id.to_string()))?;
+        let canon = validate_persisted_policy_root(&policy)?;
+        if is_path_within(&canon, &self.canonical_data_dir) {
+            return Err(FsGuardError::ProtectedSystemPath(policy.root_path));
+        }
+        Ok((policy, canon))
     }
 
     // -------------------------------------------------------------------------
