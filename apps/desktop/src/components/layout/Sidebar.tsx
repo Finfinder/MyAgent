@@ -101,15 +101,19 @@ function SortableSidebarItem({
       <button
         ref={setActivatorNodeRef}
         type="button"
-        disabled={reorderDisabled}
         aria-label={dragHandleLabel}
         title={dragHandleLabel}
         {...attributes}
+        aria-disabled={reorderDisabled || attributes['aria-disabled']}
         onKeyDown={reorderDisabled ? undefined : (event) => listeners?.onKeyDown?.(event)}
         className={
           collapsed
             ? 'sr-only rounded p-1 text-zinc-400 focus:not-sr-only focus:absolute focus:right-0.5 focus:top-0.5 focus:bg-zinc-900 focus:text-zinc-100 focus:ring-2 focus:ring-indigo-500'
-            : 'mr-1 shrink-0 cursor-grab rounded p-1 text-zinc-500 opacity-0 transition-opacity hover:bg-zinc-800 hover:text-zinc-200 focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 active:cursor-grabbing group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-0'
+            : `mr-1 shrink-0 rounded p-1 text-zinc-500 transition-opacity hover:bg-zinc-800 hover:text-zinc-200 focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                reorderDisabled
+                  ? 'cursor-not-allowed opacity-0'
+                  : 'cursor-grab opacity-0 active:cursor-grabbing group-hover:opacity-100'
+              }`
         }
       >
         <GripVertical className="h-3.5 w-3.5" />

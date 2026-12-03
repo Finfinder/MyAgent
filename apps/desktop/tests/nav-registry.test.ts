@@ -140,4 +140,33 @@ describe('NavRegistry', () => {
     expect(reorderSidebarLayout(registry, layout, 'unknown', 'models')).toBe(layout);
     expect(reorderSidebarLayout(registry, layout, 'models', 'unknown')).toBe(layout);
   });
+
+  it('preserves saved position of temporarily unregistered plugin tabs across reorders', () => {
+    const registry = new NavRegistry();
+    const unregister = registry.registerPluginTab({
+      id: 'training',
+      pluginId: 'trainer',
+      label: 'Training',
+    });
+
+    // Save 'training' right at the top (index 0)
+    let layout = createDefaultSidebarLayout();
+    layout = reorderSidebarLayout(registry, layout, 'training', 'models');
+    expect(layout.order[0]).toBe('training');
+
+    // Plugin is temporarily disabled/unregistered
+    unregister();
+
+    // User reorders unrelated tabs while plugin is absent
+    layout = reorderSidebarLayout(registry, layout, 'kanban', 'chats');
+    expect(layout.order[0]).toBe('training');
+
+    // Plugin is registered again — it must reappear at its saved top slot
+    registry.registerPluginTab({
+      id: 'training',
+      pluginId: 'trainer',
+      label: 'Training',
+    });
+    expect(registry.resolveVisibleTabs(layout)[0]?.id).toBe('training');
+  });
 });
