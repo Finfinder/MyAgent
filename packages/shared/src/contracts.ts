@@ -62,3 +62,18 @@ export type SidecarStatus = z.infer<typeof SidecarStatusSchema>;
  */
 export const SupportedLanguageSchema = z.enum(['pl', 'en']);
 export type SupportedLanguage = z.infer<typeof SupportedLanguageSchema>;
+
+/**
+ * Default language for AI responses and memory consolidation.
+ */
+export const AiResponseLanguageSchema = z.enum(['auto', 'pl', 'en']);
+export type AiResponseLanguage = z.infer<typeof AiResponseLanguageSchema>;
+
+/**
+ * Persisted language preferences stored in SQLite app_preferences.
+ */
+export const LanguagePreferencesSchema = z.object({
+  uiLanguage: SupportedLanguageSchema,
+  aiLanguage: AiResponseLanguageSchema,
+});
+export type LanguagePreferences = z.infer<typeof LanguagePreferencesSchema>;

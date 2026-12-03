@@ -1,0 +1,16 @@
+{
+  "language": {
+    "sectionTitle": "Language Settings",
+    "sectionDescription": "Switching the interface language applies immediately without reloading the app.",
+    "uiLanguageLabel": "Interface Language",
+    "uiLanguageHint": "Controls menus, buttons, dialogs, and settings labels.",
+    "aiLanguageLabel": "Default AI Response & Memory Language",
+    "aiLanguageHint": "Controls the default language used by agents, chats, and memory files (USER.md / MEMORY.md).",
+    "options": {
+      "pl": "Polski (PL)",
+      "en": "English (EN)",
+      "auto": "Match interface language (Auto)"
+    },
+    "savedNotice": "Language preferences saved to SQLite."
+  }
+}

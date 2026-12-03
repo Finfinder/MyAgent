@@ -14,8 +14,7 @@ export default tseslint.config(
       i18next,
     },
     rules: {
-      // Phase 0: Warn on literal UI strings; will be switched to 'error' in Phase 1 once i18next is wired.
-      'i18next/no-literal-string': ['warn', { markupOnly: true }],
+      'i18next/no-literal-string': ['error', { markupOnly: true }],
     },
   },
 );

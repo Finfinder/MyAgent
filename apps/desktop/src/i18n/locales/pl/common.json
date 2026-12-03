@@ -1,0 +1,32 @@
+{
+  "appName": "MyAgent",
+  "phaseBadge": "Faza 0–1 · Rdzeń i i18n",
+  "subtitle": "Tauri 2 + Rust SQLite (WAL) + Uwierzytelniony Sidecar Orkiestracji TypeScript",
+  "status": {
+    "loading": "Ładowanie...",
+    "checking": "Sprawdzanie...",
+    "none": "brak",
+    "running": "działa",
+    "stopped": "zatrzymany",
+    "healthy": "SPRAWNY"
+  },
+  "diagnostics": {
+    "dataDirectory": "Katalog danych",
+    "sqliteDatabase": "Baza danych SQLite",
+    "sidecarSupervisor": "Nadzorca Sidecara",
+    "engineRpcHealth": "Stan RPC Silnika",
+    "sidecarSummary": "status={{state}} · port={{port}} · pid={{pid}} · {{restarts}}",
+    "engineSummary": "{{status}} (v{{version}}, pid={{pid}})"
+  },
+  "plurals": {
+    "restarts_one": "{{count}} restart",
+    "restarts_few": "{{count}} restarty",
+    "restarts_many": "{{count}} restartów",
+    "models_one": "{{count}} model",
+    "models_few": "{{count}} modele",
+    "models_many": "{{count}} modeli",
+    "tabs_one": "{{count}} zakładka",
+    "tabs_few": "{{count}} zakładki",
+    "tabs_many": "{{count}} zakładek"
+  }
+}

@@ -1,0 +1,4 @@
+{
+  "bootstrapFailed": "Nie udało się zainicjalizować rdzenia aplikacji: {{message}}",
+  "preferencesSaveFailed": "Nie udało się zapisać preferencji językowych: {{message}}"
+}
