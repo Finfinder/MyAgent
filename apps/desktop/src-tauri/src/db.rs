@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS vault_entries (
 
 CREATE TABLE IF NOT EXISTS vault_meta (
     id INTEGER PRIMARY KEY CHECK (id = 1),
+    vault_id TEXT NOT NULL DEFAULT '',
     protection_mode TEXT NOT NULL DEFAULT 'os_keychain',
     kdf_salt BLOB,
     wrapped_mek_nonce BLOB,
@@ -118,7 +119,7 @@ CREATE TABLE IF NOT EXISTS vault_meta (
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-INSERT OR IGNORE INTO vault_meta (id, protection_mode) VALUES (1, 'os_keychain');
+INSERT OR IGNORE INTO vault_meta (id, vault_id, protection_mode) VALUES (1, '', 'os_keychain');
 "#;
 
 /// Opens the SQLite database in WAL mode and runs pending schema migrations.
@@ -160,6 +161,51 @@ fn run_migrations(conn: &Connection) -> Result<(), DbError> {
             "INSERT INTO schema_migrations (version) VALUES (?1)",
             [2_i64],
         )?;
+    }
+
+    ensure_vault_identity(conn)?;
+
+    Ok(())
+}
+
+/// Ensures `vault_meta` contains a persistent unique `vault_id` so separate databases
+/// (e.g. via `MYAGENT_DATA_DIR`) never collide in the host OS keychain.
+fn ensure_vault_identity(conn: &Connection) -> Result<(), DbError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(vault_meta)")?;
+    let has_vault_id = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|col| col == "vault_id");
+
+    if !has_vault_id {
+        conn.execute(
+            "ALTER TABLE vault_meta ADD COLUMN vault_id TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+
+    let existing_id: Option<String> = conn
+        .query_row("SELECT vault_id FROM vault_meta WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .optional()?;
+
+    match existing_id {
+        None => {
+            let new_id = uuid::Uuid::new_v4().to_string();
+            conn.execute(
+                "INSERT INTO vault_meta (id, vault_id, protection_mode) VALUES (1, ?1, 'os_keychain')",
+                [new_id],
+            )?;
+        }
+        Some(id) if id.trim().is_empty() => {
+            let new_id = uuid::Uuid::new_v4().to_string();
+            conn.execute(
+                "UPDATE vault_meta SET vault_id = ?1, updated_at = datetime('now') WHERE id = 1",
+                [new_id],
+            )?;
+        }
+        Some(_) => {}
     }
 
     Ok(())

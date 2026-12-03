@@ -13,9 +13,13 @@ use zeroize::Zeroizing;
 use crate::db;
 
 const KEYRING_SERVICE: &str = "com.myagent.desktop";
-const KEYRING_ACCOUNT: &str = "vault_master_encryption_key_v1";
+const KEYRING_ACCOUNT_PREFIX: &str = "vault_master_encryption_key_v1";
 const MEK_WRAP_AAD: &[u8] = b"myagent:vault:mek:v1";
 const MIN_MASTER_PASSWORD_LEN: usize = 8;
+
+fn keyring_account_for(vault_id: &str) -> String {
+    format!("{KEYRING_ACCOUNT_PREFIX}:{vault_id}")
+}
 
 const ALLOWED_ENTRY_TYPES: &[&str] = &[
     "api_key",
@@ -35,6 +39,8 @@ pub enum VaultError {
     NotFound(String),
     #[error("Authentication failed: invalid master password or verification rejected")]
     AuthFailed,
+    #[error("Vault state changed while operation was in progress; please retry")]
+    StateChanged,
     #[error("Master encryption key is unavailable in OS keychain while encrypted entries exist")]
     KeyUnavailable,
     #[error("Windows Hello is not available on this device")]
@@ -91,20 +97,23 @@ pub struct VaultEntryInput {
 
 /// Abstract OS-native key store (Windows Credential Manager / DPAPI, macOS Keychain, Linux Secret Service).
 pub trait KeyStore: Send + Sync {
-    fn load_mek(&self) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError>;
-    fn save_mek(&self, mek: &[u8; 32]) -> Result<(), VaultError>;
-    fn delete_mek(&self) -> Result<(), VaultError>;
+    fn load_mek(&self, vault_id: &str) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError>;
+    fn save_mek(&self, vault_id: &str, mek: &[u8; 32]) -> Result<(), VaultError>;
+    fn delete_mek(&self, vault_id: &str) -> Result<(), VaultError>;
 }
 
 /// Production key store backed by the host OS credential manager (`keyring`).
 pub struct OsKeyringStore;
 
 impl KeyStore for OsKeyringStore {
-    fn load_mek(&self) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
+    fn load_mek(&self, vault_id: &str) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
+        let account = keyring_account_for(vault_id);
+        let entry = keyring::Entry::new(KEYRING_SERVICE, &account)
             .map_err(|e| VaultError::KeyStore(e.to_string()))?;
         match entry.get_password() {
-            Ok(encoded) => {
+            Ok(raw_encoded) => {
+                // Wrap immediately so the hex MEK string is zeroized on all return and error paths.
+                let encoded = Zeroizing::new(raw_encoded);
                 let raw = Zeroizing::new(
                     hex::decode(encoded.trim())
                         .map_err(|e| VaultError::KeyStore(format!("corrupt MEK hex: {e}")))?,
@@ -121,8 +130,9 @@ impl KeyStore for OsKeyringStore {
         }
     }
 
-    fn save_mek(&self, mek: &[u8; 32]) -> Result<(), VaultError> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
+    fn save_mek(&self, vault_id: &str, mek: &[u8; 32]) -> Result<(), VaultError> {
+        let account = keyring_account_for(vault_id);
+        let entry = keyring::Entry::new(KEYRING_SERVICE, &account)
             .map_err(|e| VaultError::KeyStore(e.to_string()))?;
         let encoded = Zeroizing::new(hex::encode(mek));
         entry
@@ -130,8 +140,9 @@ impl KeyStore for OsKeyringStore {
             .map_err(|e| VaultError::KeyStore(e.to_string()))
     }
 
-    fn delete_mek(&self) -> Result<(), VaultError> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
+    fn delete_mek(&self, vault_id: &str) -> Result<(), VaultError> {
+        let account = keyring_account_for(vault_id);
+        let entry = keyring::Entry::new(KEYRING_SERVICE, &account)
             .map_err(|e| VaultError::KeyStore(e.to_string()))?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -174,24 +185,40 @@ impl ConsentVerifier for WindowsHelloVerifier {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct VaultMeta {
+    vault_id: String,
     protection_mode: String,
     kdf_salt: Option<Vec<u8>>,
     wrapped_mek_nonce: Option<Vec<u8>>,
     wrapped_mek: Option<Vec<u8>>,
 }
 
+struct VaultMemoryState {
+    mek: Option<Zeroizing<[u8; 32]>>,
+    /// Monotonically incremented on every lock or protection-mode mutation so
+    /// in-flight unlocks or consent prompts cannot publish stale state.
+    generation: u64,
+    /// Set if startup or rollback could not delete a leftover OS keychain copy
+    /// while `master_password` mode was persisted in SQLite.
+    reconciliation_pending: bool,
+}
+
 /// Encrypted local Credential Vault holding an in-memory `Zeroizing` Master Encryption Key
 /// while unlocked and persisting AES-256-GCM ciphertexts in SQLite.
+///
+/// Lock ordering invariant: whenever both `db_conn` and `self.state` must be held together,
+/// always acquire `db_conn` FIRST and `self.state` SECOND.
 pub struct CredentialVault {
     key_store: Box<dyn KeyStore>,
     consent_verifier: Box<dyn ConsentVerifier>,
-    mek: Mutex<Option<Zeroizing<[u8; 32]>>>,
+    state: Mutex<VaultMemoryState>,
     windows_hello_available: bool,
 }
 
 impl CredentialVault {
     /// Initializes the vault using the host OS keychain and Windows Hello verifier.
+    /// Reconciles any leftover OS keychain key when `master_password` mode is persisted.
     /// If OS keychain access is temporarily unavailable at startup, starts safely locked
     /// instead of panicking the desktop application.
     pub fn initialize_resilient(conn: &Connection) -> Self {
@@ -199,9 +226,10 @@ impl CredentialVault {
         let consent_verifier: Box<dyn ConsentVerifier> = Box::new(WindowsHelloVerifier);
         let windows_hello_available = consent_verifier.is_available();
 
+        let mut reconciliation_pending = false;
         let initial_mek = match load_vault_meta(conn) {
             Ok(meta) if meta.protection_mode == "os_keychain" => {
-                match load_or_bootstrap_os_mek(conn, key_store.as_ref()) {
+                match load_or_bootstrap_os_mek(conn, &meta.vault_id, key_store.as_ref()) {
                     Ok(mek) => Some(mek),
                     Err(err) => {
                         eprintln!("[myagent] warning: vault starting locked: {err}");
@@ -209,13 +237,26 @@ impl CredentialVault {
                     }
                 }
             }
+            Ok(meta) if meta.protection_mode == "master_password" => {
+                if let Err(err) = key_store.delete_mek(&meta.vault_id) {
+                    eprintln!(
+                        "[myagent] warning: failed to purge leftover OS keychain MEK during startup reconciliation: {err}"
+                    );
+                    reconciliation_pending = true;
+                }
+                None
+            }
             _ => None,
         };
 
         Self {
             key_store,
             consent_verifier,
-            mek: Mutex::new(initial_mek),
+            state: Mutex::new(VaultMemoryState {
+                mek: initial_mek,
+                generation: 0,
+                reconciliation_pending,
+            }),
             windows_hello_available,
         }
     }
@@ -230,8 +271,18 @@ impl CredentialVault {
         let meta = load_vault_meta(conn)?;
 
         let initial_mek = match meta.protection_mode.as_str() {
-            "os_keychain" => Some(load_or_bootstrap_os_mek(conn, key_store.as_ref())?),
-            "master_password" | "windows_hello" => None,
+            "os_keychain" => Some(load_or_bootstrap_os_mek(
+                conn,
+                &meta.vault_id,
+                key_store.as_ref(),
+            )?),
+            "master_password" => {
+                // Startup reconciliation: guarantee no unwrapped OS keychain copy remains
+                // before reporting master_password protection as active.
+                key_store.delete_mek(&meta.vault_id)?;
+                None
+            }
+            "windows_hello" => None,
             other => {
                 return Err(VaultError::Database(format!(
                     "unknown vault protection_mode: {other}"
@@ -242,18 +293,24 @@ impl CredentialVault {
         Ok(Self {
             key_store,
             consent_verifier,
-            mek: Mutex::new(initial_mek),
+            state: Mutex::new(VaultMemoryState {
+                mek: initial_mek,
+                generation: 0,
+                reconciliation_pending: false,
+            }),
             windows_hello_available,
         })
     }
 
     pub fn status(&self, conn: &Connection) -> Result<VaultStatus, VaultError> {
         let meta = load_vault_meta(conn)?;
+        self.ensure_reconciled(&meta)?;
         let entry_count = count_entries(conn)?;
         let locked = self
-            .mek
+            .state
             .lock()
             .map_err(|e| VaultError::Crypto(e.to_string()))?
+            .mek
             .is_none();
 
         Ok(VaultStatus {
@@ -265,36 +322,43 @@ impl CredentialVault {
     }
 
     pub fn lock(&self, conn: &Connection) -> Result<(), VaultError> {
-        let mut guard = self
-            .mek
-            .lock()
-            .map_err(|e| VaultError::Crypto(e.to_string()))?;
-        *guard = None;
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|e| VaultError::Crypto(e.to_string()))?;
+            guard.mek = None;
+            guard.generation = guard.generation.wrapping_add(1);
+        }
         db::record_audit_log(conn, "user", "vault.lock", None, "ok", None)?;
         Ok(())
     }
 
     /// Unlocks the vault without holding the SQLite connection mutex during blocking
     /// Argon2id derivation or interactive Windows Hello verification.
+    /// Re-verifies generation and persisted metadata before publishing the key so a
+    /// concurrent `lock_vault` or protection-mode change invalidates stale unlocks.
     pub fn unlock_shared(
         &self,
         db_conn: &Mutex<Connection>,
         master_password: Option<&str>,
     ) -> Result<VaultStatus, VaultError> {
-        let meta = {
+        let (meta, start_generation) = {
             let conn = db_conn
                 .lock()
                 .map_err(|e| VaultError::Database(e.to_string()))?;
-            load_vault_meta(&conn)?
+            let meta = load_vault_meta(&conn)?;
+            self.ensure_reconciled(&meta)?;
+            let gen = self
+                .state
+                .lock()
+                .map_err(|e| VaultError::Crypto(e.to_string()))?
+                .generation;
+            (meta, gen)
         };
 
-        let unlocked_mek = match meta.protection_mode.as_str() {
-            "os_keychain" => {
-                let conn = db_conn
-                    .lock()
-                    .map_err(|e| VaultError::Database(e.to_string()))?;
-                load_or_bootstrap_os_mek(&conn, self.key_store.as_ref())?
-            }
+        let candidate_mek = match meta.protection_mode.as_str() {
+            "os_keychain" => None,
             "windows_hello" => {
                 if !self.consent_verifier.is_available() {
                     if let Ok(conn) = db_conn.lock() {
@@ -326,10 +390,7 @@ impl CredentialVault {
                     }
                     return Err(VaultError::AuthFailed);
                 }
-                let conn = db_conn
-                    .lock()
-                    .map_err(|e| VaultError::Database(e.to_string()))?;
-                load_or_bootstrap_os_mek(&conn, self.key_store.as_ref())?
+                None
             }
             "master_password" => {
                 let password = master_password.ok_or(VaultError::AuthFailed)?;
@@ -371,7 +432,7 @@ impl CredentialVault {
                 }
                 let mut key = Zeroizing::new([0u8; 32]);
                 key.copy_from_slice(&raw_mek);
-                key
+                Some(key)
             }
             other => {
                 return Err(VaultError::Database(format!(
@@ -380,46 +441,78 @@ impl CredentialVault {
             }
         };
 
-        {
-            let mut guard = self
-                .mek
-                .lock()
-                .map_err(|e| VaultError::Crypto(e.to_string()))?;
-            *guard = Some(unlocked_mek);
-        }
-
+        // Reacquire db_conn first, then state lock, and confirm nothing invalidated this attempt.
         let conn = db_conn
             .lock()
             .map_err(|e| VaultError::Database(e.to_string()))?;
+        let current_meta = load_vault_meta(&conn)?;
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|e| VaultError::Crypto(e.to_string()))?;
+            if guard.generation != start_generation || current_meta != meta {
+                drop(guard);
+                let _ = db::record_audit_log(
+                    &conn,
+                    "user",
+                    "vault.unlock",
+                    None,
+                    "denied",
+                    Some("stale_unlock_invalidated"),
+                );
+                return Err(VaultError::StateChanged);
+            }
+            let unlocked_mek = match candidate_mek {
+                Some(key) => key,
+                None => load_or_bootstrap_os_mek(
+                    &conn,
+                    &current_meta.vault_id,
+                    self.key_store.as_ref(),
+                )?,
+            };
+            guard.mek = Some(unlocked_mek);
+        }
+
         db::record_audit_log(
             &conn,
             "user",
             "vault.unlock",
             None,
             "ok",
-            Some(&meta.protection_mode),
+            Some(&current_meta.protection_mode),
         )?;
         self.status(&conn)
     }
 
     /// Toggles Windows Hello without holding the SQLite connection mutex during interactive consent.
+    /// Requires the vault to be unlocked for both enabling and disabling, and revalidates
+    /// generation + protection mode under locks before touching OS keychain or SQLite.
     pub fn set_windows_hello_shared(
         &self,
         db_conn: &Mutex<Connection>,
         enabled: bool,
     ) -> Result<VaultStatus, VaultError> {
-        let mode = {
+        let (initial_meta, start_generation) = {
             let conn = db_conn
                 .lock()
                 .map_err(|e| VaultError::Database(e.to_string()))?;
-            load_vault_meta(&conn)?.protection_mode
+            let meta = load_vault_meta(&conn)?;
+            self.ensure_reconciled(&meta)?;
+            let guard = self
+                .state
+                .lock()
+                .map_err(|e| VaultError::Crypto(e.to_string()))?;
+            if guard.mek.is_none() {
+                return Err(VaultError::Locked);
+            }
+            if meta.protection_mode == "master_password" {
+                return Err(VaultError::InvalidInput(
+                    "disable master password before changing Windows Hello mode".to_string(),
+                ));
+            }
+            (meta, guard.generation)
         };
-
-        if mode == "master_password" {
-            return Err(VaultError::InvalidInput(
-                "disable master password before changing Windows Hello mode".to_string(),
-            ));
-        }
 
         if enabled {
             if !self.consent_verifier.is_available() {
@@ -441,8 +534,6 @@ impl CredentialVault {
                 }
                 return Err(VaultError::AuthFailed);
             }
-            let mek = self.current_mek_copy()?;
-            self.key_store.save_mek(&mek)?;
         }
 
         let target_mode = if enabled {
@@ -454,20 +545,51 @@ impl CredentialVault {
         let mut conn = db_conn
             .lock()
             .map_err(|e| VaultError::Database(e.to_string()))?;
-        let tx = conn.transaction()?;
-        tx.execute(
-            "UPDATE vault_meta SET protection_mode = ?1, updated_at = datetime('now') WHERE id = 1",
-            [target_mode],
-        )?;
-        db::record_audit_log(
-            &tx,
-            "user",
-            "vault.set_windows_hello",
-            None,
-            "ok",
-            Some(target_mode),
-        )?;
-        tx.commit()?;
+        let current_meta = load_vault_meta(&conn)?;
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|e| VaultError::Crypto(e.to_string()))?;
+            if guard.generation != start_generation || current_meta != initial_meta {
+                return Err(VaultError::StateChanged);
+            }
+            if current_meta.protection_mode == "master_password" {
+                return Err(VaultError::InvalidInput(
+                    "disable master password before changing Windows Hello mode".to_string(),
+                ));
+            }
+            let mek = copy_mek(&guard.mek)?;
+
+            let had_existing_key = self.key_store.load_mek(&current_meta.vault_id)?.is_some();
+            self.key_store.save_mek(&current_meta.vault_id, &mek)?;
+
+            let db_result = with_full_sync(&mut conn, |conn| {
+                let tx = conn.transaction()?;
+                tx.execute(
+                    "UPDATE vault_meta SET protection_mode = ?1, updated_at = datetime('now') WHERE id = 1",
+                    [target_mode],
+                )?;
+                db::record_audit_log(
+                    &tx,
+                    "user",
+                    "vault.set_windows_hello",
+                    None,
+                    "ok",
+                    Some(target_mode),
+                )?;
+                tx.commit()?;
+                Ok(())
+            });
+            if let Err(err) = db_result {
+                if !had_existing_key {
+                    let _ = self.key_store.delete_mek(&current_meta.vault_id);
+                }
+                return Err(err);
+            }
+
+            guard.generation = guard.generation.wrapping_add(1);
+        }
 
         self.status(&conn)
     }
@@ -478,8 +600,15 @@ impl CredentialVault {
         master_password: Option<&str>,
     ) -> Result<VaultStatus, VaultError> {
         let meta = load_vault_meta(conn)?;
-        let unlocked_mek = match meta.protection_mode.as_str() {
-            "os_keychain" => load_or_bootstrap_os_mek(conn, self.key_store.as_ref())?,
+        self.ensure_reconciled(&meta)?;
+        let start_generation = self
+            .state
+            .lock()
+            .map_err(|e| VaultError::Crypto(e.to_string()))?
+            .generation;
+
+        let candidate_mek = match meta.protection_mode.as_str() {
+            "os_keychain" => None,
             "windows_hello" => {
                 if !self.consent_verifier.is_available() {
                     db::record_audit_log(
@@ -506,7 +635,7 @@ impl CredentialVault {
                     )?;
                     return Err(VaultError::AuthFailed);
                 }
-                load_or_bootstrap_os_mek(conn, self.key_store.as_ref())?
+                None
             }
             "master_password" => {
                 let password = master_password.ok_or(VaultError::AuthFailed)?;
@@ -545,7 +674,7 @@ impl CredentialVault {
                 }
                 let mut key = Zeroizing::new([0u8; 32]);
                 key.copy_from_slice(&raw_mek);
-                key
+                Some(key)
             }
             other => {
                 return Err(VaultError::Database(format!(
@@ -554,12 +683,31 @@ impl CredentialVault {
             }
         };
 
+        let current_meta = load_vault_meta(conn)?;
         {
             let mut guard = self
-                .mek
+                .state
                 .lock()
                 .map_err(|e| VaultError::Crypto(e.to_string()))?;
-            *guard = Some(unlocked_mek);
+            if guard.generation != start_generation || current_meta != meta {
+                drop(guard);
+                let _ = db::record_audit_log(
+                    conn,
+                    "user",
+                    "vault.unlock",
+                    None,
+                    "denied",
+                    Some("stale_unlock_invalidated"),
+                );
+                return Err(VaultError::StateChanged);
+            }
+            let unlocked_mek = match candidate_mek {
+                Some(key) => key,
+                None => {
+                    load_or_bootstrap_os_mek(conn, &current_meta.vault_id, self.key_store.as_ref())?
+                }
+            };
+            guard.mek = Some(unlocked_mek);
         }
 
         db::record_audit_log(
@@ -568,13 +716,14 @@ impl CredentialVault {
             "vault.unlock",
             None,
             "ok",
-            Some(&meta.protection_mode),
+            Some(&current_meta.protection_mode),
         )?;
         self.status(conn)
     }
 
-    /// Enables or rotates Argon2id master-password protection, wrapping the MEK in SQLite
-    /// and removing the unwrapped MEK from OS keychain.
+    /// Enables or rotates Argon2id master-password protection, durably persisting the wrapped MEK
+    /// with `PRAGMA synchronous = FULL` before removing the unwrapped MEK from OS keychain, and
+    /// rolling back SQLite if OS keychain deletion fails.
     pub fn set_master_password(
         &self,
         conn: &mut Connection,
@@ -587,8 +736,8 @@ impl CredentialVault {
             )));
         }
 
-        let meta = load_vault_meta(conn)?;
-        if meta.protection_mode == "master_password" {
+        let prev_meta = load_vault_meta(conn)?;
+        if prev_meta.protection_mode == "master_password" {
             // Re-verify current password before rotation.
             let _ = self.unlock(conn, current_password)?;
         }
@@ -599,35 +748,88 @@ impl CredentialVault {
         let wrapping_key = derive_argon2id_key(new_password, &salt)?;
         let (nonce, wrapped_mek) = encrypt_bytes(&wrapping_key, &*mek, MEK_WRAP_AAD)?;
 
-        let tx = conn.transaction()?;
-        tx.execute(
-            "UPDATE vault_meta
-             SET protection_mode = 'master_password',
-                 kdf_salt = ?1,
-                 wrapped_mek_nonce = ?2,
-                 wrapped_mek = ?3,
-                 updated_at = datetime('now')
-             WHERE id = 1",
-            rusqlite::params![salt.as_slice(), nonce.as_slice(), wrapped_mek.as_slice()],
-        )?;
-        db::record_audit_log(&tx, "user", "vault.set_master_password", None, "ok", None)?;
-        tx.commit()?;
+        with_full_sync(conn, |conn| {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "UPDATE vault_meta
+                 SET protection_mode = 'master_password',
+                     kdf_salt = ?1,
+                     wrapped_mek_nonce = ?2,
+                     wrapped_mek = ?3,
+                     updated_at = datetime('now')
+                 WHERE id = 1",
+                rusqlite::params![salt.as_slice(), nonce.as_slice(), wrapped_mek.as_slice()],
+            )?;
+            db::record_audit_log(&tx, "user", "vault.set_master_password", None, "ok", None)?;
+            tx.commit()?;
+            Ok(())
+        })?;
 
-        // Remove unwrapped MEK from OS keychain now that SQLite holds the Argon2id-wrapped copy.
-        self.key_store.delete_mek()?;
+        // Invalidate any in-flight unlocks started against the prior protection metadata.
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|e| VaultError::Crypto(e.to_string()))?;
+            guard.generation = guard.generation.wrapping_add(1);
+        }
+
+        // Remove unwrapped MEK from OS keychain now that SQLite durably holds the wrapped copy.
+        if let Err(del_err) = self.key_store.delete_mek(&prev_meta.vault_id) {
+            let rollback_result = with_full_sync(conn, |conn| {
+                let tx = conn.transaction()?;
+                tx.execute(
+                    "UPDATE vault_meta
+                     SET protection_mode = ?1,
+                         kdf_salt = ?2,
+                         wrapped_mek_nonce = ?3,
+                         wrapped_mek = ?4,
+                         updated_at = datetime('now')
+                     WHERE id = 1",
+                    rusqlite::params![
+                        &prev_meta.protection_mode,
+                        prev_meta.kdf_salt.as_deref(),
+                        prev_meta.wrapped_mek_nonce.as_deref(),
+                        prev_meta.wrapped_mek.as_deref()
+                    ],
+                )?;
+                db::record_audit_log(
+                    &tx,
+                    "user",
+                    "vault.set_master_password",
+                    None,
+                    "rollback",
+                    Some("keychain_delete_failed"),
+                )?;
+                tx.commit()?;
+                Ok(())
+            });
+
+            if let Ok(mut guard) = self.state.lock() {
+                guard.generation = guard.generation.wrapping_add(1);
+                if rollback_result.is_err() {
+                    guard.reconciliation_pending = true;
+                }
+            }
+            return Err(del_err);
+        }
+
+        if let Ok(mut guard) = self.state.lock() {
+            guard.reconciliation_pending = false;
+        }
 
         self.status(conn)
     }
 
     /// Disables master-password protection after verifying the current password, moving the MEK
-    /// back to the OS native keychain.
+    /// back to the OS native keychain and cleaning up the OS keychain copy if SQLite fails.
     pub fn disable_master_password(
         &self,
         conn: &mut Connection,
         current_password: &str,
     ) -> Result<VaultStatus, VaultError> {
-        let meta = load_vault_meta(conn)?;
-        if meta.protection_mode != "master_password" {
+        let prev_meta = load_vault_meta(conn)?;
+        if prev_meta.protection_mode != "master_password" {
             return Err(VaultError::InvalidInput(
                 "master password mode is not active".to_string(),
             ));
@@ -638,44 +840,77 @@ impl CredentialVault {
         let mek = self.current_mek_copy()?;
 
         // Persist MEK into OS keychain BEFORE clearing the wrapped copy in SQLite.
-        self.key_store.save_mek(&mek)?;
+        self.key_store.save_mek(&prev_meta.vault_id, &mek)?;
 
-        let tx = conn.transaction()?;
-        tx.execute(
-            "UPDATE vault_meta
-             SET protection_mode = 'os_keychain',
-                 kdf_salt = NULL,
-                 wrapped_mek_nonce = NULL,
-                 wrapped_mek = NULL,
-                 updated_at = datetime('now')
-             WHERE id = 1",
-            [],
-        )?;
-        db::record_audit_log(
-            &tx,
-            "user",
-            "vault.disable_master_password",
-            None,
-            "ok",
-            None,
-        )?;
-        tx.commit()?;
+        let db_result = with_full_sync(conn, |conn| {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "UPDATE vault_meta
+                 SET protection_mode = 'os_keychain',
+                     kdf_salt = NULL,
+                     wrapped_mek_nonce = NULL,
+                     wrapped_mek = NULL,
+                     updated_at = datetime('now')
+                 WHERE id = 1",
+                [],
+            )?;
+            db::record_audit_log(
+                &tx,
+                "user",
+                "vault.disable_master_password",
+                None,
+                "ok",
+                None,
+            )?;
+            tx.commit()?;
+            Ok(())
+        });
+
+        if let Err(err) = db_result {
+            // Roll back the OS keychain write so no unwrapped copy lingers under master_password mode.
+            if self.key_store.delete_mek(&prev_meta.vault_id).is_err() {
+                if let Ok(mut guard) = self.state.lock() {
+                    guard.reconciliation_pending = true;
+                }
+            }
+            return Err(err);
+        }
+
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|e| VaultError::Crypto(e.to_string()))?;
+            guard.reconciliation_pending = false;
+            guard.generation = guard.generation.wrapping_add(1);
+        }
 
         self.status(conn)
     }
 
-    /// Toggles Windows Hello biometric/PIN protection (requires OS keychain mode and verification).
+    /// Toggles Windows Hello biometric/PIN protection (requires unlocked vault and non-master-password mode).
     pub fn set_windows_hello(
         &self,
         conn: &mut Connection,
         enabled: bool,
     ) -> Result<VaultStatus, VaultError> {
-        let meta = load_vault_meta(conn)?;
-        if meta.protection_mode == "master_password" {
-            return Err(VaultError::InvalidInput(
-                "disable master password before changing Windows Hello mode".to_string(),
-            ));
-        }
+        let initial_meta = load_vault_meta(conn)?;
+        self.ensure_reconciled(&initial_meta)?;
+        let start_generation = {
+            let guard = self
+                .state
+                .lock()
+                .map_err(|e| VaultError::Crypto(e.to_string()))?;
+            if guard.mek.is_none() {
+                return Err(VaultError::Locked);
+            }
+            if initial_meta.protection_mode == "master_password" {
+                return Err(VaultError::InvalidInput(
+                    "disable master password before changing Windows Hello mode".to_string(),
+                ));
+            }
+            guard.generation
+        };
 
         if enabled {
             if !self.consent_verifier.is_available() {
@@ -695,9 +930,6 @@ impl CredentialVault {
                 )?;
                 return Err(VaultError::AuthFailed);
             }
-            // Ensure MEK is persisted in OS keychain.
-            let mek = self.current_mek_copy()?;
-            self.key_store.save_mek(&mek)?;
         }
 
         let target_mode = if enabled {
@@ -706,20 +938,51 @@ impl CredentialVault {
             "os_keychain"
         };
 
-        let tx = conn.transaction()?;
-        tx.execute(
-            "UPDATE vault_meta SET protection_mode = ?1, updated_at = datetime('now') WHERE id = 1",
-            [target_mode],
-        )?;
-        db::record_audit_log(
-            &tx,
-            "user",
-            "vault.set_windows_hello",
-            None,
-            "ok",
-            Some(target_mode),
-        )?;
-        tx.commit()?;
+        let current_meta = load_vault_meta(conn)?;
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|e| VaultError::Crypto(e.to_string()))?;
+            if guard.generation != start_generation || current_meta != initial_meta {
+                return Err(VaultError::StateChanged);
+            }
+            if current_meta.protection_mode == "master_password" {
+                return Err(VaultError::InvalidInput(
+                    "disable master password before changing Windows Hello mode".to_string(),
+                ));
+            }
+            let mek = copy_mek(&guard.mek)?;
+
+            let had_existing_key = self.key_store.load_mek(&current_meta.vault_id)?.is_some();
+            self.key_store.save_mek(&current_meta.vault_id, &mek)?;
+
+            let db_result = with_full_sync(conn, |conn| {
+                let tx = conn.transaction()?;
+                tx.execute(
+                    "UPDATE vault_meta SET protection_mode = ?1, updated_at = datetime('now') WHERE id = 1",
+                    [target_mode],
+                )?;
+                db::record_audit_log(
+                    &tx,
+                    "user",
+                    "vault.set_windows_hello",
+                    None,
+                    "ok",
+                    Some(target_mode),
+                )?;
+                tx.commit()?;
+                Ok(())
+            });
+            if let Err(err) = db_result {
+                if !had_existing_key {
+                    let _ = self.key_store.delete_mek(&current_meta.vault_id);
+                }
+                return Err(err);
+            }
+
+            guard.generation = guard.generation.wrapping_add(1);
+        }
 
         self.status(conn)
     }
@@ -855,7 +1118,9 @@ impl CredentialVault {
     }
 
     /// Deletes a stored credential entry and logs the event to `audit_logs`.
+    /// Requires the vault to be unlocked so locked entries cannot be erased via IPC.
     pub fn delete_entry(&self, conn: &mut Connection, id: &str) -> Result<(), VaultError> {
+        let _mek = self.current_mek_copy()?;
         let handle = format!("vault://{id}");
         let tx = conn.transaction()?;
         let affected = tx.execute("DELETE FROM vault_entries WHERE id = ?1", [id])?;
@@ -924,25 +1189,66 @@ impl CredentialVault {
 
     fn current_mek_copy(&self) -> Result<Zeroizing<[u8; 32]>, VaultError> {
         let guard = self
-            .mek
+            .state
             .lock()
             .map_err(|e| VaultError::Crypto(e.to_string()))?;
-        match guard.as_ref() {
-            Some(key) => {
-                let mut copy = Zeroizing::new([0u8; 32]);
-                copy.copy_from_slice(&**key);
-                Ok(copy)
-            }
-            None => Err(VaultError::Locked),
-        }
+        copy_mek(&guard.mek)
     }
+
+    /// Retries pending OS-keychain deletion if startup or rollback left cleanup pending while
+    /// `master_password` mode is active, refusing to report protection as active until purged.
+    fn ensure_reconciled(&self, meta: &VaultMeta) -> Result<(), VaultError> {
+        let needs_reconcile = self
+            .state
+            .lock()
+            .map_err(|e| VaultError::Crypto(e.to_string()))?
+            .reconciliation_pending;
+
+        if !needs_reconcile {
+            return Ok(());
+        }
+
+        if meta.protection_mode == "master_password" {
+            self.key_store.delete_mek(&meta.vault_id)?;
+        }
+
+        self.state
+            .lock()
+            .map_err(|e| VaultError::Crypto(e.to_string()))?
+            .reconciliation_pending = false;
+        Ok(())
+    }
+}
+
+fn copy_mek(mek: &Option<Zeroizing<[u8; 32]>>) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+    match mek.as_ref() {
+        Some(key) => {
+            let mut copy = Zeroizing::new([0u8; 32]);
+            copy.copy_from_slice(&**key);
+            Ok(copy)
+        }
+        None => Err(VaultError::Locked),
+    }
+}
+
+/// Temporarily upgrades WAL durability to `PRAGMA synchronous = FULL` so key-wrapping
+/// and protection-mode transitions survive sudden power loss before OS keychain changes.
+fn with_full_sync<T, F>(conn: &mut Connection, f: F) -> Result<T, VaultError>
+where
+    F: FnOnce(&mut Connection) -> Result<T, VaultError>,
+{
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    let result = f(conn);
+    let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+    result
 }
 
 fn load_or_bootstrap_os_mek(
     conn: &Connection,
+    vault_id: &str,
     key_store: &dyn KeyStore,
 ) -> Result<Zeroizing<[u8; 32]>, VaultError> {
-    if let Some(existing) = key_store.load_mek()? {
+    if let Some(existing) = key_store.load_mek(vault_id)? {
         return Ok(existing);
     }
     if count_entries(conn)? > 0 {
@@ -951,26 +1257,35 @@ fn load_or_bootstrap_os_mek(
 
     let mut fresh = Zeroizing::new([0u8; 32]);
     rand::thread_rng().fill_bytes(&mut *fresh);
-    key_store.save_mek(&fresh)?;
+    key_store.save_mek(vault_id, &fresh)?;
     Ok(fresh)
 }
 
 fn load_vault_meta(conn: &Connection) -> Result<VaultMeta, VaultError> {
-    conn.query_row(
-        "SELECT protection_mode, kdf_salt, wrapped_mek_nonce, wrapped_mek
-         FROM vault_meta
-         WHERE id = 1",
-        [],
-        |row| {
-            Ok(VaultMeta {
-                protection_mode: row.get(0)?,
-                kdf_salt: row.get(1)?,
-                wrapped_mek_nonce: row.get(2)?,
-                wrapped_mek: row.get(3)?,
-            })
-        },
-    )
-    .map_err(VaultError::from)
+    let meta = conn
+        .query_row(
+            "SELECT vault_id, protection_mode, kdf_salt, wrapped_mek_nonce, wrapped_mek
+             FROM vault_meta
+             WHERE id = 1",
+            [],
+            |row| {
+                Ok(VaultMeta {
+                    vault_id: row.get(0)?,
+                    protection_mode: row.get(1)?,
+                    kdf_salt: row.get(2)?,
+                    wrapped_mek_nonce: row.get(3)?,
+                    wrapped_mek: row.get(4)?,
+                })
+            },
+        )
+        .map_err(VaultError::from)?;
+
+    if meta.vault_id.trim().is_empty() {
+        return Err(VaultError::Database(
+            "missing vault_id in vault_meta".to_string(),
+        ));
+    }
+    Ok(meta)
 }
 
 fn count_entries(conn: &Connection) -> Result<i64, VaultError> {
@@ -1187,43 +1502,52 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
-    type SharedMek = Arc<Mutex<Option<Zeroizing<[u8; 32]>>>>;
+    type SharedMekMap = Arc<Mutex<BTreeMap<String, Zeroizing<[u8; 32]>>>>;
+    type VerifyHook = Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>;
 
+    #[derive(Clone)]
     struct InMemoryKeyStore {
-        key: SharedMek,
+        keys: SharedMekMap,
+        fail_delete: Arc<AtomicBool>,
     }
 
     impl InMemoryKeyStore {
-        fn new() -> (Self, SharedMek) {
-            let shared = Arc::new(Mutex::new(None));
+        fn new() -> (Self, SharedMekMap, Arc<AtomicBool>) {
+            let shared = Arc::new(Mutex::new(BTreeMap::new()));
+            let fail_delete = Arc::new(AtomicBool::new(false));
             (
                 Self {
-                    key: Arc::clone(&shared),
+                    keys: Arc::clone(&shared),
+                    fail_delete: Arc::clone(&fail_delete),
                 },
                 shared,
+                fail_delete,
             )
         }
     }
 
     impl KeyStore for InMemoryKeyStore {
-        fn load_mek(&self) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
-            let guard = self.key.lock().unwrap();
-            Ok(guard.as_ref().map(|k| {
+        fn load_mek(&self, vault_id: &str) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
+            let guard = self.keys.lock().unwrap();
+            Ok(guard.get(vault_id).map(|k| {
                 let mut copy = Zeroizing::new([0u8; 32]);
                 copy.copy_from_slice(&**k);
                 copy
             }))
         }
 
-        fn save_mek(&self, mek: &[u8; 32]) -> Result<(), VaultError> {
+        fn save_mek(&self, vault_id: &str, mek: &[u8; 32]) -> Result<(), VaultError> {
             let mut copy = Zeroizing::new([0u8; 32]);
             copy.copy_from_slice(mek);
-            *self.key.lock().unwrap() = Some(copy);
+            self.keys.lock().unwrap().insert(vault_id.to_string(), copy);
             Ok(())
         }
 
-        fn delete_mek(&self) -> Result<(), VaultError> {
-            *self.key.lock().unwrap() = None;
+        fn delete_mek(&self, vault_id: &str) -> Result<(), VaultError> {
+            if self.fail_delete.load(Ordering::SeqCst) {
+                return Err(VaultError::KeyStore("injected delete failure".to_string()));
+            }
+            self.keys.lock().unwrap().remove(vault_id);
             Ok(())
         }
     }
@@ -1231,6 +1555,17 @@ mod tests {
     struct MockConsentVerifier {
         available: bool,
         allow: Arc<AtomicBool>,
+        on_verify: VerifyHook,
+    }
+
+    impl MockConsentVerifier {
+        fn simple(available: bool, allow: Arc<AtomicBool>) -> Self {
+            Self {
+                available,
+                allow,
+                on_verify: Arc::new(Mutex::new(None)),
+            }
+        }
     }
 
     impl ConsentVerifier for MockConsentVerifier {
@@ -1239,6 +1574,10 @@ mod tests {
         }
 
         fn verify(&self, _message: &str) -> Result<bool, VaultError> {
+            let hook = self.on_verify.lock().unwrap().take();
+            if let Some(mut f) = hook {
+                f();
+            }
             Ok(self.allow.load(Ordering::SeqCst))
         }
     }
@@ -1255,16 +1594,13 @@ mod tests {
     #[test]
     fn encrypts_all_secret_types_with_zero_plaintext_on_disk_and_logs_audit() {
         let (dir, mut conn) = temp_db("roundtrip");
-        let (store, _) = InMemoryKeyStore::new();
-        let verifier = MockConsentVerifier {
-            available: false,
-            allow: Arc::new(AtomicBool::new(false)),
-        };
+        let (store, _, _) = InMemoryKeyStore::new();
+        let verifier = MockConsentVerifier::simple(false, Arc::new(AtomicBool::new(false)));
 
         let vault = CredentialVault::initialize_with(&conn, Box::new(store), Box::new(verifier))
             .expect("vault init");
 
-        let secret_sentinel = "sk-myagent-ultra-secret-token-987654321";
+        let secret_sentinel = "  sk-myagent-ultra-secret-token-987654321  ";
         let mut secrets = BTreeMap::new();
         secrets.insert("apiKey".to_string(), secret_sentinel.to_string());
 
@@ -1282,7 +1618,7 @@ mod tests {
 
         assert!(created.handle.starts_with("vault://"));
 
-        // Verify decryption round-trip
+        // Verify decryption round-trip preserves whitespace verbatim
         let resolved = vault
             .resolve_secret_map(&conn, &created.id, "test-runner")
             .expect("resolve entry");
@@ -1296,8 +1632,8 @@ mod tests {
         let db_bytes = fs::read(dir.join("myagent.db")).expect("read db file");
         assert!(
             !db_bytes
-                .windows(secret_sentinel.len())
-                .any(|w| w == secret_sentinel.as_bytes()),
+                .windows(secret_sentinel.trim().len())
+                .any(|w| w == secret_sentinel.trim().as_bytes()),
             "plaintext secret leaked into SQLite database file!"
         );
 
@@ -1318,11 +1654,8 @@ mod tests {
     #[test]
     fn enforces_aad_integrity_against_ciphertext_swapping() {
         let (dir, mut conn) = temp_db("aad");
-        let (store, _) = InMemoryKeyStore::new();
-        let verifier = MockConsentVerifier {
-            available: false,
-            allow: Arc::new(AtomicBool::new(false)),
-        };
+        let (store, _, _) = InMemoryKeyStore::new();
+        let verifier = MockConsentVerifier::simple(false, Arc::new(AtomicBool::new(false)));
         let vault = CredentialVault::initialize_with(&conn, Box::new(store), Box::new(verifier))
             .expect("vault init");
 
@@ -1371,14 +1704,12 @@ mod tests {
     #[test]
     fn supports_argon2id_master_password_lifecycle_and_windows_hello() {
         let (dir, mut conn) = temp_db("master_pw");
-        let (store, shared_os_key) = InMemoryKeyStore::new();
+        let (store, shared_os_keys, _) = InMemoryKeyStore::new();
         let allow_hello = Arc::new(AtomicBool::new(true));
-        let verifier = MockConsentVerifier {
-            available: true,
-            allow: Arc::clone(&allow_hello),
-        };
+        let verifier = MockConsentVerifier::simple(true, Arc::clone(&allow_hello));
         let vault = CredentialVault::initialize_with(&conn, Box::new(store), Box::new(verifier))
             .expect("vault init");
+        let vault_id = load_vault_meta(&conn).unwrap().vault_id;
 
         let entry = vault
             .create_entry(
@@ -1395,17 +1726,21 @@ mod tests {
             )
             .unwrap();
 
-        // Enable Argon2id master password -> OS keychain must be cleared
+        // Enable Argon2id master password -> OS keychain for this vault_id must be cleared
         let st = vault
             .set_master_password(&mut conn, "StrongPass!2026", None)
             .expect("set master password");
         assert_eq!(st.protection_mode, "master_password");
-        assert!(shared_os_key.lock().unwrap().is_none());
+        assert!(!shared_os_keys.lock().unwrap().contains_key(&vault_id));
 
-        // Lock vault -> access must fail
+        // Lock vault -> resolve AND delete must fail
         vault.lock(&conn).unwrap();
         assert!(matches!(
             vault.resolve_secret_map(&conn, &entry.id, "test"),
+            Err(VaultError::Locked)
+        ));
+        assert!(matches!(
+            vault.delete_entry(&mut conn, &entry.id),
             Err(VaultError::Locked)
         ));
 
@@ -1429,12 +1764,20 @@ mod tests {
             .disable_master_password(&mut conn, "StrongPass!2026")
             .unwrap();
         assert_eq!(st_os.protection_mode, "os_keychain");
-        assert!(shared_os_key.lock().unwrap().is_some());
+        assert!(shared_os_keys.lock().unwrap().contains_key(&vault_id));
 
-        // Enable Windows Hello -> lock -> reject -> accept
+        // Enable Windows Hello -> lock -> disabling while locked must fail -> reject -> accept
         let st_wh = vault.set_windows_hello(&mut conn, true).unwrap();
         assert_eq!(st_wh.protection_mode, "windows_hello");
         vault.lock(&conn).unwrap();
+        assert!(matches!(
+            vault.set_windows_hello(&mut conn, false),
+            Err(VaultError::Locked)
+        ));
+        assert_eq!(
+            load_vault_meta(&conn).unwrap().protection_mode,
+            "windows_hello"
+        );
         allow_hello.store(false, Ordering::SeqCst);
         assert!(matches!(
             vault.unlock(&conn, None),
@@ -1442,6 +1785,244 @@ mod tests {
         ));
         allow_hello.store(true, Ordering::SeqCst);
         assert!(!vault.unlock(&conn, None).unwrap().locked);
+
+        // Once unlocked, deleting the entry and disabling Windows Hello succeed
+        vault.delete_entry(&mut conn, &entry.id).unwrap();
+        assert_eq!(vault.list_entries(&conn).unwrap().len(), 0);
+        let st_back = vault.set_windows_hello(&mut conn, false).unwrap();
+        assert_eq!(st_back.protection_mode, "os_keychain");
+
+        drop(conn);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn isolates_os_keychain_per_vault_identity() {
+        let (dir_a, mut conn_a) = temp_db("iso_a");
+        let (dir_b, mut conn_b) = temp_db("iso_b");
+        let (store, shared_keys, _) = InMemoryKeyStore::new();
+
+        let vault_a = CredentialVault::initialize_with(
+            &conn_a,
+            Box::new(store.clone()),
+            Box::new(MockConsentVerifier::simple(
+                false,
+                Arc::new(AtomicBool::new(false)),
+            )),
+        )
+        .unwrap();
+        let vault_b = CredentialVault::initialize_with(
+            &conn_b,
+            Box::new(store.clone()),
+            Box::new(MockConsentVerifier::simple(
+                false,
+                Arc::new(AtomicBool::new(false)),
+            )),
+        )
+        .unwrap();
+
+        let id_a = load_vault_meta(&conn_a).unwrap().vault_id;
+        let id_b = load_vault_meta(&conn_b).unwrap().vault_id;
+        assert_ne!(id_a, id_b);
+        assert!(shared_keys.lock().unwrap().contains_key(&id_a));
+        assert!(shared_keys.lock().unwrap().contains_key(&id_b));
+
+        let entry_b = vault_b
+            .create_entry(
+                &mut conn_b,
+                &VaultEntryInput {
+                    entry_type: "api_key".to_string(),
+                    name: "Vault B Key".to_string(),
+                    service_url: None,
+                    secrets: BTreeMap::from([("apiKey".to_string(), "secret-b".to_string())]),
+                },
+            )
+            .unwrap();
+
+        // Enabling master password on Vault A deletes only Vault A's OS keychain entry.
+        vault_a
+            .set_master_password(&mut conn_a, "VaultAPass!2026", None)
+            .unwrap();
+        assert!(!shared_keys.lock().unwrap().contains_key(&id_a));
+        assert!(shared_keys.lock().unwrap().contains_key(&id_b));
+
+        // Simulating a restart of Vault B must still decrypt its existing entries.
+        let vault_b_restarted = CredentialVault::initialize_with(
+            &conn_b,
+            Box::new(store),
+            Box::new(MockConsentVerifier::simple(
+                false,
+                Arc::new(AtomicBool::new(false)),
+            )),
+        )
+        .unwrap();
+        let resolved = vault_b_restarted
+            .resolve_secret_map(&conn_b, &entry_b.id, "test")
+            .unwrap();
+        assert_eq!(resolved.get("apiKey").map(String::as_str), Some("secret-b"));
+
+        drop(conn_a);
+        drop(conn_b);
+        let _ = fs::remove_dir_all(&dir_a);
+        let _ = fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn rejects_stale_unlock_and_windows_hello_race_conditions() {
+        let (dir, conn) = temp_db("race");
+        let db_conn = Arc::new(Mutex::new(conn));
+        let (store, shared_keys, _) = InMemoryKeyStore::new();
+        let on_verify: VerifyHook = Arc::new(Mutex::new(None));
+        let verifier = MockConsentVerifier {
+            available: true,
+            allow: Arc::new(AtomicBool::new(true)),
+            on_verify: Arc::clone(&on_verify),
+        };
+
+        let vault = {
+            let conn = db_conn.lock().unwrap();
+            Arc::new(
+                CredentialVault::initialize_with(&conn, Box::new(store), Box::new(verifier))
+                    .unwrap(),
+            )
+        };
+        let vault_id = load_vault_meta(&db_conn.lock().unwrap()).unwrap().vault_id;
+
+        // Race 1: set_master_password completes while set_windows_hello_shared is awaiting consent.
+        {
+            let db_clone = Arc::clone(&db_conn);
+            let vault_clone = Arc::clone(&vault);
+            *on_verify.lock().unwrap() = Some(Box::new(move || {
+                let mut conn = db_clone.lock().unwrap();
+                vault_clone
+                    .set_master_password(&mut conn, "RaceMaster!2026", None)
+                    .expect("concurrent set_master_password should succeed");
+            }));
+        }
+        let hello_res = vault.set_windows_hello_shared(&db_conn, true);
+        assert!(matches!(hello_res, Err(VaultError::StateChanged)));
+        assert_eq!(
+            load_vault_meta(&db_conn.lock().unwrap())
+                .unwrap()
+                .protection_mode,
+            "master_password"
+        );
+        // Critical: unwrapped MEK must NOT have been written back into OS keychain!
+        assert!(!shared_keys.lock().unwrap().contains_key(&vault_id));
+
+        // Disable master password and enable Windows Hello cleanly for Race 2.
+        {
+            let mut conn = db_conn.lock().unwrap();
+            vault
+                .disable_master_password(&mut conn, "RaceMaster!2026")
+                .unwrap();
+        }
+        vault.set_windows_hello_shared(&db_conn, true).unwrap();
+        {
+            let conn = db_conn.lock().unwrap();
+            vault.lock(&conn).unwrap();
+        }
+        // Locked set_windows_hello_shared(false) must also be rejected!
+        assert!(matches!(
+            vault.set_windows_hello_shared(&db_conn, false),
+            Err(VaultError::Locked)
+        ));
+
+        // Race 2: lock_vault runs while unlock_shared is mid-verification -> unlock must be rejected.
+        {
+            let db_clone = Arc::clone(&db_conn);
+            let vault_clone = Arc::clone(&vault);
+            *on_verify.lock().unwrap() = Some(Box::new(move || {
+                let conn = db_clone.lock().unwrap();
+                vault_clone.lock(&conn).expect("concurrent lock");
+            }));
+        }
+        let unlock_res = vault.unlock_shared(&db_conn, None);
+        assert!(matches!(unlock_res, Err(VaultError::StateChanged)));
+        assert!(vault.status(&db_conn.lock().unwrap()).unwrap().locked);
+
+        drop(db_conn);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rolls_back_and_reconciles_keychain_on_transition_failures() {
+        let (dir, mut conn) = temp_db("recovery");
+        let (store, shared_keys, fail_delete) = InMemoryKeyStore::new();
+        let vault = CredentialVault::initialize_with(
+            &conn,
+            Box::new(store.clone()),
+            Box::new(MockConsentVerifier::simple(
+                false,
+                Arc::new(AtomicBool::new(false)),
+            )),
+        )
+        .unwrap();
+        let vault_id = load_vault_meta(&conn).unwrap().vault_id;
+
+        // 1. If deleting OS keychain key fails during set_master_password, SQLite rolls back.
+        fail_delete.store(true, Ordering::SeqCst);
+        let res = vault.set_master_password(&mut conn, "StrongPass!2026", None);
+        assert!(matches!(res, Err(VaultError::KeyStore(_))));
+        let meta_after = load_vault_meta(&conn).unwrap();
+        assert_eq!(meta_after.protection_mode, "os_keychain");
+        assert!(meta_after.wrapped_mek.is_none());
+        assert!(shared_keys.lock().unwrap().contains_key(&vault_id));
+
+        // 2. Enable master password cleanly, then simulate a crash that left an unwrapped OS key.
+        fail_delete.store(false, Ordering::SeqCst);
+        vault
+            .set_master_password(&mut conn, "StrongPass!2026", None)
+            .unwrap();
+        let mek = vault.current_mek_copy().unwrap();
+        store.save_mek(&vault_id, &mek).unwrap();
+
+        // Startup reconciliation must fail if leftover OS key cannot be deleted.
+        fail_delete.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            CredentialVault::initialize_with(
+                &conn,
+                Box::new(store.clone()),
+                Box::new(MockConsentVerifier::simple(
+                    false,
+                    Arc::new(AtomicBool::new(false)),
+                )),
+            ),
+            Err(VaultError::KeyStore(_))
+        ));
+
+        // Once keychain delete works, startup reconciliation purges the leftover key automatically.
+        fail_delete.store(false, Ordering::SeqCst);
+        let reconciled = CredentialVault::initialize_with(
+            &conn,
+            Box::new(store),
+            Box::new(MockConsentVerifier::simple(
+                false,
+                Arc::new(AtomicBool::new(false)),
+            )),
+        )
+        .unwrap();
+        assert!(!shared_keys.lock().unwrap().contains_key(&vault_id));
+
+        // 3. If SQLite update fails during disable_master_password, the newly written OS key is cleaned up.
+        conn.execute_batch(
+            "CREATE TRIGGER fail_vault_meta_update
+             BEFORE UPDATE ON vault_meta
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated db failure');
+             END;",
+        )
+        .unwrap();
+        let disable_res = reconciled.disable_master_password(&mut conn, "StrongPass!2026");
+        assert!(matches!(disable_res, Err(VaultError::Database(_))));
+        assert!(
+            !shared_keys.lock().unwrap().contains_key(&vault_id),
+            "orphaned OS keychain key was not cleaned up after SQLite failure"
+        );
+        assert_eq!(
+            load_vault_meta(&conn).unwrap().protection_mode,
+            "master_password"
+        );
 
         drop(conn);
         let _ = fs::remove_dir_all(&dir);

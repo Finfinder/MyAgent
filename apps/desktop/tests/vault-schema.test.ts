@@ -5,6 +5,7 @@ import {
   VaultProtectionModeSchema,
   VaultStatusSchema,
 } from '@myagent/shared';
+import { buildSubmittedSecrets } from '../src/components/settings/CredentialVaultCard';
 
 describe('credential vault shared schemas', () => {
   it('accepts all 5 required secret entry types', () => {
@@ -42,5 +43,17 @@ describe('credential vault shared schemas', () => {
     expect(
       VaultEntrySummarySchema.safeParse({ ...summary, handle: 'http://bad' }).success,
     ).toBe(false);
+  });
+
+  it('preserves leading and trailing whitespace in submitted secrets while omitting blank fields', () => {
+    const submitted = buildSubmittedSecrets('website_login', {
+      username: ' alice ',
+      password: '  trailing-space-pass ',
+      totpSeed: '   ',
+    });
+    expect(submitted).toEqual({
+      username: ' alice ',
+      password: '  trailing-space-pass ',
+    });
   });
 });

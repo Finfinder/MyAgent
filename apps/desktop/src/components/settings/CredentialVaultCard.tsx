@@ -58,6 +58,22 @@ function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+export function buildSubmittedSecrets(
+  entryType: VaultEntryType,
+  secretValues: Record<string, string>,
+): Record<string, string> {
+  const fields = FIELDS_BY_TYPE[entryType];
+  const secrets: Record<string, string> = {};
+  for (const field of fields) {
+    const raw = secretValues[field.key] ?? '';
+    // Validate non-blank input without trimming the secret itself, preserving whitespace-sensitive credentials.
+    if (raw.trim().length > 0) {
+      secrets[field.key] = raw;
+    }
+  }
+  return secrets;
+}
+
 export function CredentialVaultCard() {
   const { t } = useTranslation('settings');
   const [status, setStatus] = useState<VaultStatus | null>(null);
@@ -78,6 +94,13 @@ export function CredentialVaultCard() {
   const [serviceUrl, setServiceUrl] = useState('');
   const [secretValues, setSecretValues] = useState<Record<string, string>>({});
 
+  const clearSensitiveFormState = useCallback(() => {
+    setUnlockPassword('');
+    setNewMasterPassword('');
+    setCurrentMasterPassword('');
+    setSecretValues({});
+  }, []);
+
   const refreshVault = useCallback(async () => {
     if (!isTauriRuntime()) {
       return;
@@ -87,12 +110,16 @@ export function CredentialVaultCard() {
         invoke<VaultStatus>('get_vault_status'),
         invoke<VaultEntrySummary[]>('list_vault_entries'),
       ]);
-      setStatus(VaultStatusSchema.parse(rawStatus));
+      const parsedStatus = VaultStatusSchema.parse(rawStatus);
+      setStatus(parsedStatus);
+      if (parsedStatus.locked) {
+        clearSensitiveFormState();
+      }
       setEntries(rawEntries.map((item) => VaultEntrySummarySchema.parse(item)));
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [clearSensitiveFormState]);
 
   useEffect(() => {
     void refreshVault();
@@ -109,7 +136,11 @@ export function CredentialVaultCard() {
     setErrorMessage(null);
     try {
       const next = await invoke<VaultStatus>('lock_vault');
-      setStatus(VaultStatusSchema.parse(next));
+      const parsed = VaultStatusSchema.parse(next);
+      setStatus(parsed);
+      if (parsed.locked) {
+        clearSensitiveFormState();
+      }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -194,14 +225,7 @@ export function CredentialVaultCard() {
     setBusy(true);
     setErrorMessage(null);
     try {
-      const fields = FIELDS_BY_TYPE[entryType];
-      const secrets: Record<string, string> = {};
-      for (const field of fields) {
-        const val = (secretValues[field.key] ?? '').trim();
-        if (val) {
-          secrets[field.key] = val;
-        }
-      }
+      const secrets = buildSubmittedSecrets(entryType, secretValues);
 
       await invoke<VaultEntrySummary>('create_vault_entry', {
         input: {
@@ -591,7 +615,7 @@ export function CredentialVaultCard() {
                   </button>
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busy || isLocked}
                     aria-label={t('vault.deleteEntryLabel', { name: entry.name })}
                     onClick={() => void handleDeleteEntry(entry.id)}
                     className="rounded-md border border-red-300/60 bg-white p-1 text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:bg-zinc-950 dark:text-red-400 dark:hover:bg-red-950/40"

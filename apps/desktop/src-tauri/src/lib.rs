@@ -8,6 +8,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, RunEvent, State};
+use zeroize::Zeroizing;
 
 use crate::db::{AppSettings, LanguagePreferences, SidebarLayout};
 use crate::supervisor::{ProcessSupervisor, SidecarStatus};
@@ -153,9 +154,10 @@ async fn unlock_vault(
 ) -> Result<VaultStatus, String> {
     let db_conn = Arc::clone(&state.db_conn);
     let vault = Arc::clone(&state.vault);
+    let master_password = master_password.map(Zeroizing::new);
     tauri::async_runtime::spawn_blocking(move || {
         vault
-            .unlock_shared(&db_conn, master_password.as_deref())
+            .unlock_shared(&db_conn, master_password.as_deref().map(String::as_str))
             .map_err(|e| e.to_string())
     })
     .await
@@ -170,10 +172,16 @@ async fn set_vault_master_password(
 ) -> Result<VaultStatus, String> {
     let db_conn = Arc::clone(&state.db_conn);
     let vault = Arc::clone(&state.vault);
+    let new_password = Zeroizing::new(new_password);
+    let current_password = current_password.map(Zeroizing::new);
     tauri::async_runtime::spawn_blocking(move || {
         let mut conn = db_conn.lock().map_err(|e| e.to_string())?;
         vault
-            .set_master_password(&mut conn, &new_password, current_password.as_deref())
+            .set_master_password(
+                &mut conn,
+                &new_password,
+                current_password.as_deref().map(String::as_str),
+            )
             .map_err(|e| e.to_string())
     })
     .await
@@ -187,6 +195,7 @@ async fn disable_vault_master_password(
 ) -> Result<VaultStatus, String> {
     let db_conn = Arc::clone(&state.db_conn);
     let vault = Arc::clone(&state.vault);
+    let current_password = Zeroizing::new(current_password);
     tauri::async_runtime::spawn_blocking(move || {
         let mut conn = db_conn.lock().map_err(|e| e.to_string())?;
         vault
