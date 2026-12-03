@@ -1,0 +1,74 @@
+# MyAgent
+
+> **Język:** [English (README.md)](./README.md) | Polski
+
+**MyAgent** to lokalna aplikacja desktopowa typu *local-first* do zarządzania modelami AI oraz autonomicznymi agentami, zbudowana w oparciu o **Tauri 2 (Rust)**, **React 19 / TypeScript** oraz natywne sidecary C++ (`llama.cpp`, `stable-diffusion.cpp`, `whisper.cpp`).
+
+Łączy w sobie lokalne hostowanie modeli, inteligentny router wielu dostawców (w stylu OmniRoute), dwujęzyczny interfejs (**PL / EN**), piaskownicę oraz kontrolowany dostęp do systemu, lokalny hybrydowy **RAG**, tablicę **Kanban** dla agentów, integracje **CLI/IDE** (OpenCode, Hermes, VS Code) oraz system uczenia się, skilli i nocnej konsolidacji pamięci **Dreaming** (synteza **OpenClaw** + **Hermes Agent**).
+
+---
+
+## Główne możliwości (planowane i w realizacji)
+
+- **Konfigurowalne menu boczne (Drag & Drop):** 10 zakładek — *Modele, Chaty, Projekty, Obrazy, Wideo, Tłumacz, RAG, Agenci, Kanban, Ustawienia*.
+- **Modele lokalne i chmurowe:** Pobieranie i uruchamianie modeli GGUF z Hugging Face przez `llama.cpp` oraz lokalna bramka kompatybilna z OpenAI (`/v1/*`) z rotacją kont i inteligentnym fallbackiem (*Lokalny → Subskrypcja → API → Darmowy*).
+- **Bezpieczeństwo jako fundament:**
+  - **Tryb Piaskownicy** (Docker/Podman lub natywny Zero-Config Windows AppContainer + Job Objects).
+  - **Tryb Systemowy** z 3 poziomami uprawnień dla dysków/folderów (`Tylko odczyt`, `Odczyt i zapis bez usuwania` + automatyczny Shadow Backup, `Pełny dostęp`) oraz strażnikiem komend PowerShell/Terminal.
+  - **Szyfrowany Sejf Poświadczeń** (DPAPI/Keychain + SQLCipher, zasada *Zero-Secret-in-Prompt*) dla kluczy API, chmur (OneDrive/GDrive), poczty (IMAP/SMTP/OAuth) i stron wymagających logowania.
+- **Trwałe uczenie się, Skille i „Dreaming”:**
+  - Czytelne pliki pamięci `USER.md`, `MEMORY.md`, `DREAMS.md` oraz krótkoterminowy `recall.sqlite`.
+  - Hybrydowy, trzyetapowy cykl **Light → REM → Deep** z 6-czynnikowym scoringiem, progami promocji, kwarantanną źródeł niezaufanych i opcjonalnym panelem porannego przeglądu zmian (*Staging Review*).
+  - Automatyczne tworzenie umiejętności `SKILL.md` (`agentskills.io`) oraz modułowy system wtyczek.
+- **Ekosystem CLI i IDE:** Dwukierunkowa współpraca z **OpenCode** (ACP / `opencode serve`), **Hermes**, **VS Code** oraz serwerem **MCP**.
+
+---
+
+## Architektura projektu
+
+```text
+apps/desktop/          # Tauri 2 (Rdzeń Rust: SQLite WAL, Process Supervisor, Bezpieczeństwo) + UI React 19
+packages/engine/       # Sidecar orkiestracji TypeScript (uwierzytelnione HTTP/WS JSON-RPC 2.0)
+packages/shared/       # Współdzielone schematy Zod i kontrakty IPC/RPC
+plugins/               # Wbudowane i własne wtyczki
+skills/                # Reużywalne umiejętności SKILL.md
+```
+
+- Szczegółowy research technologiczny: [MyAgent_reaserch.md](./MyAgent_reaserch.md)
+- Pełny plan implementacji: [MyAgent_plan.md](./MyAgent_plan.md)
+- Historia zmian: [CHANGELOG.md](./CHANGELOG.md)
+
+---
+
+## Skrócona Roadmapa
+
+| Faza | Kamień milowy | Status |
+| :--- | :--- | :---: |
+| **Faza 0** | Monorepo, Tauri 2 + Rdzeń Rust, SQLite (WAL), uwierzytelniony Sidecar TS RPC, Lint/Testy | ✅ Ukończono |
+| **Faza 1** | Szkielet UI (Unsloth-style), menu Drag & Drop, dwujęzyczność PL/EN, telemetria RAM/VRAM | 🔜 Następna |
+| **Faza 2** | Szyfrowany Sejf Poświadczeń, 3-poziomowy FS Guard, PowerShell Guard, Piaskownica | ⏳ Planowana |
+| **Faza 3** | Zakładka „Modele” (`llama.cpp` + Hugging Face) oraz bramka wielodostawcowa (OmniRoute) | ⏳ Planowana |
+| **Faza 4** | Moduły „Chaty” i „Projekty” | ⏳ Planowana |
+| **Faza 5** | Lokalny hybrydowy RAG (LanceDB + Tantivy BM25 + BGE-M3 + opcjonalny Docling) | ⏳ Planowana |
+| **Faza 6** | Obrazy (`stable-diffusion.cpp` / ComfyUI), Wideo (Wan/LTX), Tłumacz multimodalny (`whisper.cpp`) | ⏳ Planowana |
+| **Faza 7** | Pamięć (`USER.md` / `MEMORY.md`), Skille (`SKILL.md`), Wtyczki i hybrydowy silnik „Dreaming” | ⏳ Planowana |
+| **Faza 8** | Autonomiczni Agenci oraz tablica Kanban | ⏳ Planowana |
+| **Faza 9** | Integracje CLI/IDE (OpenCode, Hermes, VS Code, MCP) + Chmury, Poczta i Strony WWW | ⏳ Planowana |
+| **Faza 10** | Audyt bezpieczeństwa (Red-Teaming), testy E2E, optymalizacja i wydanie v1.0 | ⏳ Planowana |
+
+---
+
+## Szybki start (środowisko developerskie)
+
+### Wymagania
+- **Node.js** `>= 22` oraz **pnpm** `>= 10`
+- **Rust** (`rustc` / `cargo`) i wymagania systemowe **Tauri 2** (WebView2 na Windows)
+
+### Polecenia
+```bash
+pnpm install        # Instalacja zależności monorepo
+pnpm build          # Kompilacja shared, engine oraz frontendu desktop
+pnpm test           # Uruchomienie testów Vitest (JS/TS) i Cargo (Rust)
+pnpm lint           # Sprawdzenie ESLint i Cargo Clippy
+pnpm dev            # Uruchomienie aplikacji Tauri 2 wraz z sidecarem TypeScript
+```
