@@ -72,6 +72,11 @@ export function App() {
   const [health, setHealth] = useState<EngineHealth | null>(null);
   const [telemetry, setTelemetry] = useState<HardwareTelemetry | null>(null);
   const [preferences, setPreferences] = useState<LanguagePreferences>(DEFAULT_PREFERENCES);
+  const preferencesRef = useRef<LanguagePreferences>(DEFAULT_PREFERENCES);
+  const preferencesQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingPreferencesWritesRef = useRef(0);
+  const [preferencesSaving, setPreferencesSaving] = useState(false);
+
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const appSettingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
   const settingsQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -128,6 +133,7 @@ export function App() {
 
         setInfo(bootstrap);
         const parsedPrefs = LanguagePreferencesSchema.parse(storedPrefs);
+        preferencesRef.current = parsedPrefs;
         setPreferences(parsedPrefs);
         await setUiLanguage(parsedPrefs.uiLanguage);
 
@@ -252,21 +258,43 @@ export function App() {
     return run;
   };
 
-  const handleUpdatePreferences = async (next: LanguagePreferences) => {
-    setErrorState(null);
+  const mutateLanguagePreferences = (
+    updater: (current: LanguagePreferences) => LanguagePreferences,
+  ): Promise<void> => {
+    pendingPreferencesWritesRef.current += 1;
+    setPreferencesSaving(true);
 
-    if (isTauriRuntime()) {
+    const run = preferencesQueueRef.current.then(async () => {
+      setErrorState(null);
       try {
-        await invoke<LanguagePreferences>('set_language_preferences', { preferences: next });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        setErrorState({ key: 'preferencesSaveFailed', message });
-        throw err;
+        const next = updater(preferencesRef.current);
+        if (isTauriRuntime()) {
+          try {
+            await invoke<LanguagePreferences>('set_language_preferences', { preferences: next });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            setErrorState({ key: 'preferencesSaveFailed', message });
+            throw err;
+          }
+        }
+        preferencesRef.current = next;
+        setPreferences(next);
+        await setUiLanguage(next.uiLanguage);
+      } finally {
+        pendingPreferencesWritesRef.current = Math.max(0, pendingPreferencesWritesRef.current - 1);
+        setPreferencesSaving(pendingPreferencesWritesRef.current > 0);
       }
-    }
+    });
 
-    setPreferences(next);
-    await setUiLanguage(next.uiLanguage);
+    preferencesQueueRef.current = run.catch(() => {});
+    return run;
+  };
+
+  const handleUpdatePreferences = async (patch: Partial<LanguagePreferences>) => {
+    if (!hydrated) {
+      return;
+    }
+    await mutateLanguagePreferences((current) => ({ ...current, ...patch }));
   };
 
   const handleToggleCollapse = () => {
@@ -360,9 +388,9 @@ export function App() {
         keywords: 'language pl en polish english jezyk',
         group: 'actions',
         icon: Languages,
-        disabled: !hydrated,
+        disabled: !hydrated || preferencesSaving,
         onSelect: () => {
-          void handleUpdatePreferences({ ...preferences, uiLanguage: nextLang }).catch(() => {});
+          void handleUpdatePreferences({ uiLanguage: nextLang }).catch(() => {});
         },
       },
       {
@@ -388,7 +416,16 @@ export function App() {
     ];
 
     return [...navCommands, ...actionCommands];
-  }, [visibleTabs, appSettings.theme, preferences, hydrated, settingsSaving, layoutSaving, t]);
+  }, [
+    visibleTabs,
+    appSettings.theme,
+    preferences.uiLanguage,
+    hydrated,
+    settingsSaving,
+    preferencesSaving,
+    layoutSaving,
+    t,
+  ]);
 
   const restartsLabel = info
     ? t('common:plurals.restarts', { count: info.sidecar.restartCount })
@@ -482,7 +519,7 @@ export function App() {
 
                 <LanguageSettingsCard
                   preferences={preferences}
-                  disabled={!hydrated}
+                  disabled={!hydrated || preferencesSaving}
                   onUpdate={handleUpdatePreferences}
                 />
 

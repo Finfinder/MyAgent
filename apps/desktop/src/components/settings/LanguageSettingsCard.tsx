@@ -5,7 +5,7 @@ import type { AiResponseLanguage, LanguagePreferences, SupportedLanguage } from 
 interface LanguageSettingsCardProps {
   preferences: LanguagePreferences;
   disabled?: boolean;
-  onUpdate: (next: LanguagePreferences) => Promise<void>;
+  onUpdate: (patch: Partial<LanguagePreferences>) => Promise<void>;
 }
 
 export function LanguageSettingsCard({
@@ -23,7 +23,7 @@ export function LanguageSettingsCard({
     setSaving(true);
     setSavedNotice(false);
     try {
-      await onUpdate({ ...preferences, uiLanguage });
+      await onUpdate({ uiLanguage });
       setSavedNotice(true);
     } catch {
       setSavedNotice(false);
@@ -36,7 +36,7 @@ export function LanguageSettingsCard({
     setSaving(true);
     setSavedNotice(false);
     try {
-      await onUpdate({ ...preferences, aiLanguage });
+      await onUpdate({ aiLanguage });
       setSavedNotice(true);
     } catch {
       setSavedNotice(false);

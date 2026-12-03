@@ -1,4 +1,4 @@
-import { Cpu, Gauge, MemoryStick, Thermometer } from 'lucide-react';
+import { Cpu, Gauge, HardDrive, MemoryStick, Thermometer } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { HardwareTelemetry } from '@myagent/shared';
 
@@ -24,8 +24,14 @@ export function TelemetryFooter({ telemetry, collapsed }: TelemetryFooterProps) 
   const primaryGpu = telemetry?.gpus[0] ?? null;
   const cpuPct = telemetry ? Math.round(telemetry.cpuUsagePercent) : 0;
   const ramPct = telemetry ? clampPercent(telemetry.ramUsedMb, telemetry.ramTotalMb) : 0;
+  const gpuUtilPct =
+    primaryGpu && primaryGpu.utilizationPercent !== null
+      ? Math.max(0, Math.min(100, Math.round(primaryGpu.utilizationPercent)))
+      : null;
+  const hasVramPair =
+    primaryGpu !== null && primaryGpu.vramUsedMb !== null && primaryGpu.vramTotalMb !== null;
   const vramPct =
-    primaryGpu && primaryGpu.vramUsedMb !== null && primaryGpu.vramTotalMb !== null
+    hasVramPair && primaryGpu.vramUsedMb !== null && primaryGpu.vramTotalMb !== null
       ? clampPercent(primaryGpu.vramUsedMb, primaryGpu.vramTotalMb)
       : 0;
 
@@ -46,11 +52,31 @@ export function TelemetryFooter({ telemetry, collapsed }: TelemetryFooterProps) 
         : `${t('telemetry.ram')}: ${t('telemetry.unavailable')}`,
     ];
     if (primaryGpu) {
-      const gpuTemp =
-        primaryGpu.temperatureCelsius !== null
-          ? ` (${t('telemetry.tempShort', { temp: Math.round(primaryGpu.temperatureCelsius) })})`
-          : '';
-      tooltipLines.push(`${t('telemetry.gpu')}: ${primaryGpu.name}${gpuTemp}`);
+      const gpuParts: string[] = [primaryGpu.name];
+      if (gpuUtilPct !== null) {
+        gpuParts.push(t('telemetry.percent', { value: gpuUtilPct }));
+      }
+      if (primaryGpu.temperatureCelsius !== null) {
+        gpuParts.push(
+          t('telemetry.tempShort', { temp: Math.round(primaryGpu.temperatureCelsius) }),
+        );
+      }
+      tooltipLines.push(`${t('telemetry.gpu')}: ${gpuParts.join(' · ')}`);
+
+      if (hasVramPair && primaryGpu.vramUsedMb !== null && primaryGpu.vramTotalMb !== null) {
+        tooltipLines.push(
+          `${t('telemetry.vram')}: ${t('telemetry.gbPair', {
+            used: formatGb(primaryGpu.vramUsedMb),
+            total: formatGb(primaryGpu.vramTotalMb),
+          })}`,
+        );
+      } else if (primaryGpu.vramTotalMb !== null) {
+        tooltipLines.push(
+          `${t('telemetry.vram')}: ${t('telemetry.gbTotalOnly', {
+            total: formatGb(primaryGpu.vramTotalMb),
+          })}`,
+        );
+      }
     }
 
     return (
@@ -127,7 +153,7 @@ export function TelemetryFooter({ telemetry, collapsed }: TelemetryFooterProps) 
         </div>
       </div>
 
-      {/* GPU & VRAM */}
+      {/* GPU Utilization & Temperature */}
       <div className="space-y-1">
         <div className="flex items-center justify-between text-[11px]">
           <span
@@ -146,17 +172,8 @@ export function TelemetryFooter({ telemetry, collapsed }: TelemetryFooterProps) 
                 </span>
               )}
             {primaryGpu ? (
-              primaryGpu.vramUsedMb !== null && primaryGpu.vramTotalMb !== null ? (
-                <span>
-                  {t('telemetry.gbPair', {
-                    used: formatGb(primaryGpu.vramUsedMb),
-                    total: formatGb(primaryGpu.vramTotalMb),
-                  })}
-                </span>
-              ) : primaryGpu.utilizationPercent !== null ? (
-                <span>
-                  {t('telemetry.percent', { value: Math.round(primaryGpu.utilizationPercent) })}
-                </span>
+              gpuUtilPct !== null ? (
+                <span>{t('telemetry.percent', { value: gpuUtilPct })}</span>
               ) : (
                 <span className="max-w-[110px] truncate">{primaryGpu.name}</span>
               )
@@ -165,15 +182,45 @@ export function TelemetryFooter({ telemetry, collapsed }: TelemetryFooterProps) 
             )}
           </span>
         </div>
-        {primaryGpu && primaryGpu.vramTotalMb !== null && primaryGpu.vramUsedMb !== null && (
+        {gpuUtilPct !== null && (
           <div className="h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
             <div
               className="h-full rounded-full bg-violet-500 transition-all duration-300"
-              style={{ width: `${vramPct}%` }}
+              style={{ width: `${gpuUtilPct}%` }}
             />
           </div>
         )}
       </div>
+
+      {/* VRAM (rendered independently of GPU utilization) */}
+      {primaryGpu && primaryGpu.vramTotalMb !== null && (
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="flex items-center gap-1.5 font-medium text-zinc-700 dark:text-zinc-300">
+              <HardDrive className="h-3.5 w-3.5 shrink-0 text-sky-500 dark:text-sky-400" />
+              {t('telemetry.vram')}
+            </span>
+            <span className="font-mono text-zinc-600 dark:text-zinc-400">
+              {hasVramPair && primaryGpu.vramUsedMb !== null
+                ? t('telemetry.gbPair', {
+                    used: formatGb(primaryGpu.vramUsedMb),
+                    total: formatGb(primaryGpu.vramTotalMb),
+                  })
+                : t('telemetry.gbTotalOnly', {
+                    total: formatGb(primaryGpu.vramTotalMb),
+                  })}
+            </span>
+          </div>
+          {hasVramPair && (
+            <div className="h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+              <div
+                className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                style={{ width: `${vramPct}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }

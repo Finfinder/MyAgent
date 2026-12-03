@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::{Components, CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
 #[cfg(target_os = "windows")]
@@ -10,6 +11,10 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const NVIDIA_SMI_TIMEOUT: Duration = Duration::from_millis(1500);
+#[cfg(target_os = "windows")]
+const FALLBACK_GPU_TIMEOUT: Duration = Duration::from_millis(2500);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -68,11 +73,12 @@ impl TelemetryMonitor {
                     .with_memory(MemoryRefreshKind::everything()),
             );
             let mut components = Components::new_with_refreshed_list();
-            let fallback_gpus = detect_fallback_gpus_once();
+            // Deferred fallback: only queried once if `nvidia-smi` does not provide GPU readings.
+            let mut cached_fallback_gpus: Option<Vec<GpuTelemetry>> = None;
 
             // Initial CPU baseline refresh so subsequent percentage readings are accurate.
             sys.refresh_cpu_usage();
-            std::thread::sleep(Duration::from_millis(250));
+            sleep_interruptible(Duration::from_millis(250), &stop_bg);
 
             loop {
                 if stop_bg.load(Ordering::SeqCst) {
@@ -93,7 +99,13 @@ impl TelemetryMonitor {
                 let ram_used_mb = bytes_to_mb(sys.used_memory());
                 let ram_total_mb = bytes_to_mb(sys.total_memory());
 
-                let gpus = query_nvidia_smi().unwrap_or_else(|| fallback_gpus.clone());
+                let gpus = match query_nvidia_smi(&stop_bg) {
+                    Some(nvidia_gpus) => nvidia_gpus,
+                    None if stop_bg.load(Ordering::SeqCst) => Vec::new(),
+                    None => cached_fallback_gpus
+                        .get_or_insert_with(|| detect_fallback_gpus_once(&stop_bg))
+                        .clone(),
+                };
 
                 let snapshot = HardwareTelemetry {
                     cpu_usage_percent: (cpu_usage * 10.0).round() / 10.0,
@@ -108,13 +120,7 @@ impl TelemetryMonitor {
                     *guard = snapshot;
                 }
 
-                // Sleep in short slices so shutdown is responsive.
-                for _ in 0..20 {
-                    if stop_bg.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
+                sleep_interruptible(Duration::from_secs(2), &stop_bg);
             }
         });
 
@@ -133,6 +139,17 @@ impl TelemetryMonitor {
     }
 }
 
+fn sleep_interruptible(total: Duration, stop_flag: &AtomicBool) {
+    let deadline = Instant::now() + total;
+    while Instant::now() < deadline {
+        if stop_flag.load(Ordering::SeqCst) {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
+}
+
 fn now_epoch_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -142,6 +159,58 @@ fn now_epoch_ms() -> u64 {
 
 fn bytes_to_mb(bytes: u64) -> f64 {
     ((bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0
+}
+
+/// Runs a subprocess with a strict wall-clock deadline and cancellation check.
+/// Kills and reaps the child if it exceeds `timeout` or if `stop_flag` is raised.
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+    stop_flag: &AtomicBool,
+) -> Option<String> {
+    if stop_flag.load(Ordering::SeqCst) {
+        return None;
+    }
+
+    let mut child = cmd.spawn().ok()?;
+    let stdout_pipe = child.stdout.take()?;
+
+    // Drain stdout concurrently so large output cannot block child exit on a full pipe.
+    let reader_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut reader = stdout_pipe;
+        let _ = reader.read_to_end(&mut buf);
+        buf
+    });
+
+    let started = Instant::now();
+    loop {
+        if stop_flag.load(Ordering::SeqCst) || started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader_handle.join();
+            return None;
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let bytes = reader_handle.join().ok()?;
+                if !status.success() {
+                    return None;
+                }
+                return Some(String::from_utf8_lossy(&bytes).into_owned());
+            }
+            Ok(None) => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader_handle.join();
+                return None;
+            }
+        }
+    }
 }
 
 /// Picks the best available CPU temperature sensor (in Celsius) from labeled thermal readings.
@@ -184,8 +253,8 @@ where
     best_priority.map(|(_, temp)| temp)
 }
 
-/// Queries NVIDIA GPUs via `nvidia-smi` without spawning a visible console window.
-fn query_nvidia_smi() -> Option<Vec<GpuTelemetry>> {
+/// Queries NVIDIA GPUs via `nvidia-smi` with a strict deadline and hidden console on Windows.
+fn query_nvidia_smi(stop_flag: &AtomicBool) -> Option<Vec<GpuTelemetry>> {
     let mut cmd = Command::new("nvidia-smi");
     cmd.args([
         "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
@@ -198,12 +267,7 @@ fn query_nvidia_smi() -> Option<Vec<GpuTelemetry>> {
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let output = cmd.output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = run_command_with_timeout(&mut cmd, NVIDIA_SMI_TIMEOUT, stop_flag)?;
     let parsed = parse_nvidia_smi_csv(&stdout);
     if parsed.is_empty() {
         None
@@ -245,38 +309,10 @@ pub fn parse_nvidia_smi_csv(csv: &str) -> Vec<GpuTelemetry> {
     gpus
 }
 
-fn parse_optional_f32(raw: &str) -> Option<f32> {
-    raw.parse::<f32>().ok().filter(|v| v.is_finite())
-}
-
-fn parse_optional_f64(raw: &str) -> Option<f64> {
-    raw.parse::<f64>().ok().filter(|v| v.is_finite())
-}
-
-/// One-time lightweight fallback GPU adapter discovery when `nvidia-smi` is unavailable.
-#[cfg(target_os = "windows")]
-fn detect_fallback_gpus_once() -> Vec<GpuTelemetry> {
-    let mut cmd = Command::new("powershell");
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "Get-CimInstance Win32_VideoController | ForEach-Object { \"$($_.Name)|$($_.AdapterRAM)\" }",
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .creation_flags(CREATE_NO_WINDOW);
-
-    let Ok(output) = cmd.output() else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
+/// Parses `name|qwMemorySizeBytes` lines from the 64-bit Windows display-adapter registry fallback.
+/// Never relies on 32-bit `Win32_VideoController.AdapterRAM`; reports `None` if 64-bit VRAM size is absent.
+pub fn parse_windows_gpu_fallback(output: &str) -> Vec<GpuTelemetry> {
+    output
         .lines()
         .filter_map(|line| {
             let mut parts = line.trim().splitn(2, '|');
@@ -296,14 +332,55 @@ fn detect_fallback_gpus_once() -> Vec<GpuTelemetry> {
                 vram_used_mb: None,
                 vram_total_mb: total_mb,
                 temperature_celsius: None,
-                source: "wmi-fallback".to_string(),
+                source: "registry-64bit".to_string(),
             })
         })
         .collect()
 }
 
+fn parse_optional_f32(raw: &str) -> Option<f32> {
+    raw.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+fn parse_optional_f64(raw: &str) -> Option<f64> {
+    raw.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Deferred one-time fallback GPU adapter discovery on Windows using the 64-bit
+/// `HardwareInformation.qwMemorySize` registry value (never truncated 32-bit `AdapterRAM`).
+#[cfg(target_os = "windows")]
+fn detect_fallback_gpus_once(stop_flag: &AtomicBool) -> Vec<GpuTelemetry> {
+    let script = r#"
+$base = 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+Get-ChildItem -Path $base -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^\d{4}$' } | ForEach-Object {
+  $p = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue
+  $name = $p.DriverDesc
+  if ($name) {
+    $mem = $p.'HardwareInformation.qwMemorySize'
+    if ($mem -is [uint64] -or $mem -is [int64]) {
+      "$name|$mem"
+    } else {
+      "$name|"
+    }
+  }
+}
+"#;
+
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+
+    match run_command_with_timeout(&mut cmd, FALLBACK_GPU_TIMEOUT, stop_flag) {
+        Some(stdout) => parse_windows_gpu_fallback(&stdout),
+        None => Vec::new(),
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
-fn detect_fallback_gpus_once() -> Vec<GpuTelemetry> {
+fn detect_fallback_gpus_once(_stop_flag: &AtomicBool) -> Vec<GpuTelemetry> {
     Vec::new()
 }
 
@@ -331,6 +408,21 @@ NVIDIA GeForce RTX 3060, [N/A], 1024, 12288, [Not Supported]
         assert_eq!(gpus[1].vram_used_mb, Some(1024.0));
         assert_eq!(gpus[1].vram_total_mb, Some(12288.0));
         assert_eq!(gpus[1].temperature_celsius, None);
+    }
+
+    #[test]
+    fn parses_64bit_windows_fallback_vram_above_4gib_and_missing_values() {
+        // 16 GiB = 17_179_869_184 bytes (> u32::MAX)
+        let sample = "AMD Radeon RX 7900 XTX|17179869184\nIntel UHD Graphics|\n";
+        let gpus = parse_windows_gpu_fallback(sample);
+        assert_eq!(gpus.len(), 2);
+
+        assert_eq!(gpus[0].name, "AMD Radeon RX 7900 XTX");
+        assert_eq!(gpus[0].vram_total_mb, Some(16384.0));
+        assert_eq!(gpus[0].vram_used_mb, None);
+
+        assert_eq!(gpus[1].name, "Intel UHD Graphics");
+        assert_eq!(gpus[1].vram_total_mb, None);
     }
 
     #[test]
