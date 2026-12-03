@@ -1,0 +1,16 @@
+{
+  "language": {
+    "sectionTitle": "Ustawienia języka",
+    "sectionDescription": "Zmiana języka interfejsu następuje natychmiastowo bez przeładowania aplikacji.",
+    "uiLanguageLabel": "Język interfejsu",
+    "uiLanguageHint": "Określa język menu, przycisków, komunikatów i ustawień.",
+    "aiLanguageLabel": "Domyślny język odpowiedzi AI i pamięci",
+    "aiLanguageHint": "Określa język używany przez agentów, chaty oraz pliki pamięci (USER.md / MEMORY.md).",
+    "options": {
+      "pl": "Polski (PL)",
+      "en": "English (EN)",
+      "auto": "Dopasuj do języka interfejsu (Auto)"
+    },
+    "savedNotice": "Preferencje językowe zapisane w SQLite."
+  }
+}

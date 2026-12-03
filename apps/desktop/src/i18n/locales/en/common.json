@@ -1,0 +1,30 @@
+{
+  "appName": "MyAgent",
+  "phaseBadge": "Phase 0–1 · Core & i18n",
+  "subtitle": "Tauri 2 + Rust SQLite (WAL) + Authenticated TypeScript Orchestrator Sidecar",
+  "status": {
+    "loading": "Loading...",
+    "checking": "Checking...",
+    "none": "none",
+    "running": "running",
+    "stopped": "stopped",
+    "healthy": "OK",
+    "degraded": "DEGRADED"
+  },
+  "diagnostics": {
+    "dataDirectory": "Data Directory",
+    "sqliteDatabase": "SQLite Database",
+    "sidecarSupervisor": "Sidecar Supervisor",
+    "engineRpcHealth": "Engine RPC Health",
+    "sidecarSummary": "status={{state}} · port={{port}} · pid={{pid}} · {{restarts}}",
+    "engineSummary": "{{status}} (v{{version}}, pid={{pid}})"
+  },
+  "plurals": {
+    "restarts_one": "{{count}} restart",
+    "restarts_other": "{{count}} restarts",
+    "models_one": "{{count}} model",
+    "models_other": "{{count}} models",
+    "tabs_one": "{{count}} tab",
+    "tabs_other": "{{count}} tabs"
+  }
+}

@@ -1,0 +1,4 @@
+{
+  "bootstrapFailed": "Failed to initialize application core: {{message}}",
+  "preferencesSaveFailed": "Failed to save language preferences: {{message}}"
+}

@@ -1,11 +1,30 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use thiserror::Error;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LanguagePreferences {
+    pub ui_language: String,
+    pub ai_language: String,
+}
+
+impl Default for LanguagePreferences {
+    fn default() -> Self {
+        Self {
+            ui_language: "pl".to_string(),
+            ai_language: "auto".to_string(),
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error("SQLite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("Invalid language preference: {0}")]
+    InvalidValue(String),
 }
 
 const MIGRATION_001: &str = r#"
@@ -61,6 +80,64 @@ fn run_migrations(conn: &Connection) -> Result<(), DbError> {
     Ok(())
 }
 
+/// Reads persisted UI and AI language preferences from `app_preferences`.
+pub fn get_language_preferences(conn: &Connection) -> Result<LanguagePreferences, DbError> {
+    let ui_language: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_preferences WHERE key = 'ui_language'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let ai_language: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_preferences WHERE key = 'ai_language'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    let defaults = LanguagePreferences::default();
+    Ok(LanguagePreferences {
+        ui_language: ui_language.unwrap_or(defaults.ui_language),
+        ai_language: ai_language.unwrap_or(defaults.ai_language),
+    })
+}
+
+/// Validates and persists UI and AI language preferences atomically in `app_preferences`.
+pub fn set_language_preferences(
+    conn: &mut Connection,
+    prefs: &LanguagePreferences,
+) -> Result<(), DbError> {
+    if !matches!(prefs.ui_language.as_str(), "pl" | "en") {
+        return Err(DbError::InvalidValue(format!(
+            "unsupported uiLanguage: {}",
+            prefs.ui_language
+        )));
+    }
+    if !matches!(prefs.ai_language.as_str(), "auto" | "pl" | "en") {
+        return Err(DbError::InvalidValue(format!(
+            "unsupported aiLanguage: {}",
+            prefs.ai_language
+        )));
+    }
+
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT INTO app_preferences (key, value, updated_at) VALUES ('ui_language', ?1, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+        [&prefs.ui_language],
+    )?;
+    tx.execute(
+        "INSERT INTO app_preferences (key, value, updated_at) VALUES ('ai_language', ?1, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+        [&prefs.ai_language],
+    )?;
+    tx.commit()?;
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,13 +158,31 @@ mod tests {
         drop(conn);
 
         // Re-opening must remain idempotent
-        let conn2 = init_database(&db_path).expect("second init should succeed");
+        let mut conn2 = init_database(&db_path).expect("second init should succeed");
         let count: i64 = conn2
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
                 row.get(0)
             })
             .expect("count migrations");
         assert_eq!(count, 1);
+
+        let defaults = get_language_preferences(&conn2).expect("read defaults");
+        assert_eq!(defaults, LanguagePreferences::default());
+
+        let updated = LanguagePreferences {
+            ui_language: "en".to_string(),
+            ai_language: "pl".to_string(),
+        };
+        set_language_preferences(&mut conn2, &updated).expect("save preferences");
+        let loaded = get_language_preferences(&conn2).expect("reload preferences");
+        assert_eq!(loaded, updated);
+
+        let invalid = LanguagePreferences {
+            ui_language: "de".to_string(),
+            ai_language: "auto".to_string(),
+        };
+        assert!(set_language_preferences(&mut conn2, &invalid).is_err());
+
         drop(conn2);
 
         let _ = fs::remove_dir_all(&temp_dir);

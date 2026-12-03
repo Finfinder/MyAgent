@@ -5,14 +5,15 @@ mod supervisor;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::{RunEvent, State};
+use tauri::{Manager, RunEvent, State};
 
+use crate::db::LanguagePreferences;
 use crate::supervisor::{ProcessSupervisor, SidecarStatus};
 
 pub struct AppState {
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
-    pub _db_conn: Mutex<rusqlite::Connection>,
+    pub db_conn: Mutex<rusqlite::Connection>,
     pub supervisor: Arc<ProcessSupervisor>,
 }
 
@@ -31,6 +32,22 @@ fn get_bootstrap_info(state: State<'_, AppState>) -> BootstrapInfo {
         db_path: state.db_path.display().to_string(),
         sidecar: state.supervisor.status(),
     }
+}
+
+#[tauri::command]
+fn get_language_preferences(state: State<'_, AppState>) -> Result<LanguagePreferences, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    db::get_language_preferences(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_language_preferences(
+    state: State<'_, AppState>,
+    preferences: LanguagePreferences,
+) -> Result<LanguagePreferences, String> {
+    let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    db::set_language_preferences(&mut conn, &preferences).map_err(|e| e.to_string())?;
+    Ok(preferences)
 }
 
 #[tauri::command]
@@ -102,10 +119,22 @@ pub fn run() {
         .manage(AppState {
             data_dir,
             db_path,
-            _db_conn: Mutex::new(conn),
+            db_conn: Mutex::new(conn),
             supervisor,
         })
-        .invoke_handler(tauri::generate_handler![get_bootstrap_info, ping_engine])
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_bootstrap_info,
+            get_language_preferences,
+            set_language_preferences,
+            ping_engine
+        ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
