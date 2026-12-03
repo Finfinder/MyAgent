@@ -1133,14 +1133,14 @@ impl CredentialVault {
     }
 
     /// Trusted internal resolution of a `vault://<id>` entry for native connectors (Phase 2 #7+).
-    /// Always logs access to `audit_logs` and never exposes secrets to LLM prompts.
-    #[allow(dead_code)]
+    /// Always logs access to `audit_logs` and returns `Zeroizing<String>` values so decrypted
+    /// buffers are wiped on both success and error paths.
     pub fn resolve_secret_map(
         &self,
         conn: &Connection,
         id: &str,
         actor: &str,
-    ) -> Result<BTreeMap<String, String>, VaultError> {
+    ) -> Result<BTreeMap<String, Zeroizing<String>>, VaultError> {
         let mek = self.current_mek_copy()?;
         let handle = format!("vault://{id}");
 
@@ -1173,8 +1173,12 @@ impl CredentialVault {
             }
         };
 
-        let secrets: BTreeMap<String, String> = serde_json::from_slice(&plaintext)
+        let raw_secrets: BTreeMap<String, String> = serde_json::from_slice(&plaintext)
             .map_err(|e| VaultError::Crypto(format!("deserialize secrets: {e}")))?;
+        let secrets: BTreeMap<String, Zeroizing<String>> = raw_secrets
+            .into_iter()
+            .map(|(k, v)| (k, Zeroizing::new(v)))
+            .collect();
 
         db::record_audit_log(
             conn,
@@ -1185,6 +1189,118 @@ impl CredentialVault {
             Some(&entry_type),
         )?;
         Ok(secrets)
+    }
+
+    /// Trusted single-field resolution for `vault://<id>` or `vault://<id>#<field>`.
+    /// Always records access in SQLite `audit_logs` and returns a `Zeroizing<String>`.
+    pub fn resolve_secret_field(
+        &self,
+        conn: &Connection,
+        id: &str,
+        field: Option<&str>,
+        actor: &str,
+    ) -> Result<Zeroizing<String>, VaultError> {
+        const PRIMARY_FIELD_PRIORITY: &[&str] = &[
+            "apiKey",
+            "accessToken",
+            "password",
+            "clientSecret",
+            "refreshToken",
+            "totpSeed",
+        ];
+
+        // All values in `secrets` are `Zeroizing<String>`, so both error and success paths wipe RAM.
+        let mut secrets = self.resolve_secret_map(conn, id, actor)?;
+        let selected_key = match field {
+            Some(explicit) => {
+                if secrets.contains_key(explicit) {
+                    explicit.to_string()
+                } else {
+                    let handle = format!("vault://{id}#{explicit}");
+                    let _ = db::record_audit_log(
+                        conn,
+                        actor,
+                        "vault.resolve",
+                        Some(&handle),
+                        "not_found",
+                        Some("missing_field"),
+                    );
+                    return Err(VaultError::InvalidInput(format!(
+                        "secret field '{explicit}' not found in vault://{id}"
+                    )));
+                }
+            }
+            None => {
+                if let Some(found) = PRIMARY_FIELD_PRIORITY
+                    .iter()
+                    .find(|key| secrets.contains_key(**key))
+                {
+                    (*found).to_string()
+                } else if secrets.len() == 1 {
+                    secrets.keys().next().cloned().unwrap_or_default()
+                } else {
+                    return Err(VaultError::InvalidInput(format!(
+                        "ambiguous secret field for vault://{id}; specify vault://{id}#<field>"
+                    )));
+                }
+            }
+        };
+
+        secrets
+            .remove(&selected_key)
+            .ok_or_else(|| VaultError::NotFound(id.to_string()))
+    }
+
+    /// Exports `(vault://<id>, secret_value)` pairs for sensitive fields solely to build
+    /// the in-memory Aho-Corasick Secret Scrubber while the vault is unlocked.
+    /// Returns an empty list when the vault is locked so no plaintext stays in RAM.
+    pub fn export_scrubber_entries(
+        &self,
+        conn: &Connection,
+    ) -> Result<Vec<(String, Zeroizing<String>)>, VaultError> {
+        let mek = match self.current_mek_copy() {
+            Ok(key) => key,
+            Err(VaultError::Locked) => return Ok(Vec::new()),
+            Err(err) => return Err(err),
+        };
+
+        let mut stmt =
+            conn.prepare("SELECT id, entry_type, nonce, ciphertext FROM vault_entries")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+            ))
+        })?;
+
+        let mut exported = Vec::new();
+        for row in rows {
+            let (id, entry_type, nonce, ciphertext) = row?;
+            let aad = build_entry_aad(&id, &entry_type);
+            let plaintext = match decrypt_bytes(&mek, &nonce, &ciphertext, aad.as_bytes()) {
+                Ok(bytes) => bytes,
+                Err(_) => continue,
+            };
+            let secrets: BTreeMap<String, String> = match serde_json::from_slice(&plaintext) {
+                Ok(map) => map,
+                Err(_) => continue,
+            };
+            let handle = format!("vault://{id}");
+            for (field, raw_value) in secrets {
+                let value = Zeroizing::new(raw_value);
+                // Skip non-sensitive identifiers like usernames to avoid false-positive redactions.
+                if field == "username" {
+                    continue;
+                }
+                if value.len() >= 4 {
+                    exported.push((handle.clone(), value));
+                }
+            }
+        }
+
+        Ok(exported)
     }
 
     fn current_mek_copy(&self) -> Result<Zeroizing<[u8; 32]>, VaultError> {
@@ -1623,7 +1739,7 @@ mod tests {
             .resolve_secret_map(&conn, &created.id, "test-runner")
             .expect("resolve entry");
         assert_eq!(
-            resolved.get("apiKey").map(String::as_str),
+            resolved.get("apiKey").map(|v| v.as_str()),
             Some(secret_sentinel)
         );
 
@@ -1755,7 +1871,7 @@ mod tests {
         assert!(!st_unlocked.locked);
         let decrypted = vault.resolve_secret_map(&conn, &entry.id, "test").unwrap();
         assert_eq!(
-            decrypted.get("password").map(String::as_str),
+            decrypted.get("password").map(|v| v.as_str()),
             Some("mail-secret-123")
         );
 
@@ -1859,7 +1975,7 @@ mod tests {
         let resolved = vault_b_restarted
             .resolve_secret_map(&conn_b, &entry_b.id, "test")
             .unwrap();
-        assert_eq!(resolved.get("apiKey").map(String::as_str), Some("secret-b"));
+        assert_eq!(resolved.get("apiKey").map(|v| v.as_str()), Some("secret-b"));
 
         drop(conn_a);
         drop(conn_b);

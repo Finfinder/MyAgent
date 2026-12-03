@@ -95,4 +95,36 @@ test.describe('Encrypted Credential Vault UI', () => {
     await page.getByRole('button', { name: 'Włącz Windows Hello' }).click();
     await expect(page.getByText('Windows Hello + DPAPI')).toBeVisible();
   });
+
+  test('redacts stored vault secrets and provider keys via Secret Scrubber and records immutable audit logs', async ({
+    page,
+  }) => {
+    await expect(
+      page.getByRole('heading', { name: 'Polityka Zero-Secret i Secret Scrubber' }),
+    ).toBeVisible();
+
+    // Save a secret in the vault
+    await page.locator('#vault-entry-name').fill('Anthropic Prod');
+    await page.locator('#vault-field-apiKey').fill('my-vault-prod-secret-7788');
+    await page.getByRole('button', { name: 'Zaszyfruj i zapisz' }).click();
+    await expect(page.getByText('vault.create')).toBeVisible();
+
+    // Run live Secret Scrubber test with both stored vault secret, provider key, and safe handle
+    const sample =
+      'handle=vault://entry-1 leaked=my-vault-prod-secret-7788 openai=sk-proj-1234567890ABCDEFGHIJKLMN';
+    await page.locator('#scrubber-test-input').fill(sample);
+    await page.getByRole('button', { name: 'Sprawdź redakcję' }).click();
+
+    const preview = page.getByTestId('scrubber-preview-output');
+    await expect(preview).toContainText('handle=vault://entry-1');
+    await expect(preview).toContainText('[REDACTED:vault://entry-1]');
+    await expect(preview).toContainText('[REDACTED:openai_key]');
+    await expect(preview).not.toContainText('my-vault-prod-secret-7788');
+    await expect(preview).not.toContainText('sk-proj-1234567890');
+
+    // Input must clear after scrubbing and audit log must record scrubber.redact without plaintext
+    await expect(page.locator('#scrubber-test-input')).toHaveValue('');
+    await expect(page.getByText('scrubber.redact')).toBeVisible();
+    await expect(page.locator('body')).not.toContainText('my-vault-prod-secret-7788');
+  });
 });

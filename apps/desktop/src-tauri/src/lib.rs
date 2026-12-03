@@ -1,5 +1,6 @@
 mod data_dir;
 mod db;
+mod scrubber;
 mod supervisor;
 mod telemetry;
 mod vault;
@@ -10,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use tauri::{Manager, RunEvent, State};
 use zeroize::Zeroizing;
 
-use crate::db::{AppSettings, LanguagePreferences, SidebarLayout};
+use crate::db::{AppSettings, AuditLogEntry, LanguagePreferences, SidebarLayout};
+use crate::scrubber::{ScrubResult, SecretScrubber};
 use crate::supervisor::{ProcessSupervisor, SidecarStatus};
 use crate::telemetry::{HardwareTelemetry, TelemetryMonitor};
 use crate::vault::{CredentialVault, VaultEntryInput, VaultEntrySummary, VaultStatus};
@@ -22,6 +24,7 @@ pub struct AppState {
     pub supervisor: Arc<ProcessSupervisor>,
     pub telemetry: Arc<TelemetryMonitor>,
     pub vault: Arc<CredentialVault>,
+    pub scrubber: Arc<SecretScrubber>,
 }
 
 #[derive(Debug, Serialize)]
@@ -112,10 +115,12 @@ fn create_vault_entry(
     input: VaultEntryInput,
 ) -> Result<VaultEntrySummary, String> {
     let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
-    state
+    let summary = state
         .vault
         .create_entry(&mut conn, &input)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let _ = state.scrubber.refresh_from_vault(&state.vault, &conn);
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -125,10 +130,12 @@ fn update_vault_entry(
     input: VaultEntryInput,
 ) -> Result<VaultEntrySummary, String> {
     let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
-    state
+    let summary = state
         .vault
         .update_entry(&mut conn, &id, &input)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let _ = state.scrubber.refresh_from_vault(&state.vault, &conn);
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -137,13 +144,19 @@ fn delete_vault_entry(state: State<'_, AppState>, id: String) -> Result<(), Stri
     state
         .vault
         .delete_entry(&mut conn, &id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let _ = state.scrubber.refresh_from_vault(&state.vault, &conn);
+    Ok(())
 }
 
 #[tauri::command]
 fn lock_vault(state: State<'_, AppState>) -> Result<VaultStatus, String> {
     let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
-    state.vault.lock(&conn).map_err(|e| e.to_string())?;
+    let lock_result = state.vault.lock(&conn);
+    // Always drop vault secret patterns from scrubber RAM even if the SQLite audit write fails,
+    // because CredentialVault::lock clears the in-memory MEK before recording the audit log.
+    state.scrubber.clear_vault_secrets();
+    lock_result.map_err(|e| e.to_string())?;
     state.vault.status(&conn).map_err(|e| e.to_string())
 }
 
@@ -154,11 +167,16 @@ async fn unlock_vault(
 ) -> Result<VaultStatus, String> {
     let db_conn = Arc::clone(&state.db_conn);
     let vault = Arc::clone(&state.vault);
+    let scrubber = Arc::clone(&state.scrubber);
     let master_password = master_password.map(Zeroizing::new);
     tauri::async_runtime::spawn_blocking(move || {
-        vault
+        let status = vault
             .unlock_shared(&db_conn, master_password.as_deref().map(String::as_str))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if let Ok(conn) = db_conn.lock() {
+            let _ = scrubber.refresh_from_vault(&vault, &conn);
+        }
+        Ok(status)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -172,17 +190,20 @@ async fn set_vault_master_password(
 ) -> Result<VaultStatus, String> {
     let db_conn = Arc::clone(&state.db_conn);
     let vault = Arc::clone(&state.vault);
+    let scrubber = Arc::clone(&state.scrubber);
     let new_password = Zeroizing::new(new_password);
     let current_password = current_password.map(Zeroizing::new);
     tauri::async_runtime::spawn_blocking(move || {
         let mut conn = db_conn.lock().map_err(|e| e.to_string())?;
-        vault
+        let status = vault
             .set_master_password(
                 &mut conn,
                 &new_password,
                 current_password.as_deref().map(String::as_str),
             )
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        let _ = scrubber.refresh_from_vault(&vault, &conn);
+        Ok(status)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -195,12 +216,15 @@ async fn disable_vault_master_password(
 ) -> Result<VaultStatus, String> {
     let db_conn = Arc::clone(&state.db_conn);
     let vault = Arc::clone(&state.vault);
+    let scrubber = Arc::clone(&state.scrubber);
     let current_password = Zeroizing::new(current_password);
     tauri::async_runtime::spawn_blocking(move || {
         let mut conn = db_conn.lock().map_err(|e| e.to_string())?;
-        vault
+        let status = vault
             .disable_master_password(&mut conn, &current_password)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        let _ = scrubber.refresh_from_vault(&vault, &conn);
+        Ok(status)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -220,6 +244,28 @@ async fn set_vault_windows_hello(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn list_audit_logs(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<AuditLogEntry>, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    db::list_audit_logs(&conn, limit.unwrap_or(50)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn scrub_text(
+    state: State<'_, AppState>,
+    text: String,
+    channel: String,
+) -> Result<ScrubResult, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .scrubber
+        .sanitize_for_llm_context(&conn, &channel, "user", &text)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -279,6 +325,8 @@ pub fn run() {
     let db_path = data_dir.join("myagent.db");
     let conn = db::init_database(&db_path).expect("failed to initialize SQLite database");
     let vault = Arc::new(CredentialVault::initialize_resilient(&conn));
+    let scrubber = Arc::new(SecretScrubber::new());
+    let _ = scrubber.refresh_from_vault(&vault, &conn);
 
     let engine_entry = resolve_engine_entrypoint();
     let supervisor = Arc::new(ProcessSupervisor::new(data_dir.clone(), engine_entry));
@@ -298,6 +346,7 @@ pub fn run() {
             supervisor,
             telemetry,
             vault,
+            scrubber,
         })
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -325,6 +374,8 @@ pub fn run() {
             set_vault_master_password,
             disable_vault_master_password,
             set_vault_windows_hello,
+            list_audit_logs,
+            scrub_text,
             ping_engine
         ])
         .build(tauri::generate_context!())

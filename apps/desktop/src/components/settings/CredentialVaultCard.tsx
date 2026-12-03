@@ -21,7 +21,14 @@ import {
 } from '@myagent/shared';
 
 interface SecretFieldSpec {
-  key: 'apiKey' | 'accessToken' | 'refreshToken' | 'username' | 'password' | 'clientSecret' | 'totpSeed';
+  key:
+    | 'apiKey'
+    | 'accessToken'
+    | 'refreshToken'
+    | 'username'
+    | 'password'
+    | 'clientSecret'
+    | 'totpSeed';
   sensitive: boolean;
 }
 
@@ -74,7 +81,11 @@ export function buildSubmittedSecrets(
   return secrets;
 }
 
-export function CredentialVaultCard() {
+interface CredentialVaultCardProps {
+  onVaultMutated?: () => void;
+}
+
+export function CredentialVaultCard({ onVaultMutated }: CredentialVaultCardProps = {}) {
   const { t } = useTranslation('settings');
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [entries, setEntries] = useState<VaultEntrySummary[]>([]);
@@ -141,6 +152,7 @@ export function CredentialVaultCard() {
       if (parsed.locked) {
         clearSensitiveFormState();
       }
+      onVaultMutated?.();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -160,6 +172,7 @@ export function CredentialVaultCard() {
       setStatus(VaultStatusSchema.parse(next));
       setUnlockPassword('');
       await refreshVault();
+      onVaultMutated?.();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -181,6 +194,7 @@ export function CredentialVaultCard() {
       setStatus(VaultStatusSchema.parse(next));
       setNewMasterPassword('');
       setCurrentMasterPassword('');
+      onVaultMutated?.();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -198,6 +212,7 @@ export function CredentialVaultCard() {
       });
       setStatus(VaultStatusSchema.parse(next));
       setCurrentMasterPassword('');
+      onVaultMutated?.();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -212,6 +227,7 @@ export function CredentialVaultCard() {
     try {
       const next = await invoke<VaultStatus>('set_vault_windows_hello', { enabled });
       setStatus(VaultStatusSchema.parse(next));
+      onVaultMutated?.();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -239,6 +255,7 @@ export function CredentialVaultCard() {
       setServiceUrl('');
       setSecretValues({});
       await refreshVault();
+      onVaultMutated?.();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -253,6 +270,7 @@ export function CredentialVaultCard() {
     try {
       await invoke('delete_vault_entry', { id });
       await refreshVault();
+      onVaultMutated?.();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -331,7 +349,10 @@ export function CredentialVaultCard() {
           </div>
 
           {isLocked ? (
-            <form onSubmit={(e) => void handleUnlock(e)} className="flex flex-wrap items-center gap-2">
+            <form
+              onSubmit={(e) => void handleUnlock(e)}
+              className="flex flex-wrap items-center gap-2"
+            >
               {status.protectionMode === 'master_password' && (
                 <input
                   type="password"

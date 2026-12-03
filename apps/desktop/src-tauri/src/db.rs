@@ -26,6 +26,18 @@ pub struct AppSettings {
     pub vram_limit_gb: Option<f64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogEntry {
+    pub id: i64,
+    pub actor: String,
+    pub action: String,
+    pub target: Option<String>,
+    pub status: String,
+    pub details: Option<String>,
+    pub created_at: String,
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -122,6 +134,20 @@ CREATE TABLE IF NOT EXISTS vault_meta (
 INSERT OR IGNORE INTO vault_meta (id, vault_id, protection_mode) VALUES (1, '', 'os_keychain');
 "#;
 
+const MIGRATION_003: &str = r#"
+CREATE TRIGGER IF NOT EXISTS audit_logs_prevent_update
+BEFORE UPDATE ON audit_logs
+BEGIN
+    SELECT RAISE(ABORT, 'audit_logs is immutable and cannot be updated');
+END;
+
+CREATE TRIGGER IF NOT EXISTS audit_logs_prevent_delete
+BEFORE DELETE ON audit_logs
+BEGIN
+    SELECT RAISE(ABORT, 'audit_logs is immutable and cannot be deleted');
+END;
+"#;
+
 /// Opens the SQLite database in WAL mode and runs pending schema migrations.
 pub fn init_database(db_path: &Path) -> Result<Connection, DbError> {
     let conn = Connection::open(db_path)?;
@@ -164,6 +190,20 @@ fn run_migrations(conn: &Connection) -> Result<(), DbError> {
     }
 
     ensure_vault_identity(conn)?;
+
+    let v3_applied: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = 3",
+        [],
+        |row| row.get(0),
+    )?;
+
+    if v3_applied == 0 {
+        conn.execute_batch(MIGRATION_003)?;
+        conn.execute(
+            "INSERT INTO schema_migrations (version) VALUES (?1)",
+            [3_i64],
+        )?;
+    }
 
     Ok(())
 }
@@ -225,6 +265,33 @@ pub fn record_audit_log(
         rusqlite::params![actor, action, target, status, details],
     )?;
     Ok(())
+}
+
+/// Lists the most recent non-secret security audit events (bounded to prevent unbounded reads).
+pub fn list_audit_logs(conn: &Connection, limit: usize) -> Result<Vec<AuditLogEntry>, DbError> {
+    let clamped_limit = limit.clamp(1, 500) as i64;
+    let mut stmt = conn.prepare(
+        "SELECT id, actor, action, target, status, details, created_at
+         FROM audit_logs
+         ORDER BY id DESC
+         LIMIT ?1",
+    )?;
+    let rows = stmt.query_map([clamped_limit], |row| {
+        Ok(AuditLogEntry {
+            id: row.get(0)?,
+            actor: row.get(1)?,
+            action: row.get(2)?,
+            target: row.get(3)?,
+            status: row.get(4)?,
+            details: row.get(5)?,
+            created_at: row.get(6)?,
+        })
+    })?;
+    let mut entries = Vec::new();
+    for row in rows {
+        entries.push(row?);
+    }
+    Ok(entries)
 }
 
 /// Reads persisted UI and AI language preferences from `app_preferences`.
@@ -392,7 +459,18 @@ mod tests {
                 row.get(0)
             })
             .expect("count migrations");
-        assert_eq!(count, 2);
+        assert_eq!(count, 3);
+
+        // Verify audit_logs immutability triggers block UPDATE and DELETE
+        record_audit_log(&conn2, "test", "audit.check", None, "ok", None)
+            .expect("insert audit log");
+        let logs = list_audit_logs(&conn2, 10).expect("list audit logs");
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].action, "audit.check");
+        assert!(conn2
+            .execute("UPDATE audit_logs SET status = 'tampered'", [])
+            .is_err());
+        assert!(conn2.execute("DELETE FROM audit_logs", []).is_err());
 
         let defaults = get_language_preferences(&conn2).expect("read defaults");
         assert_eq!(defaults, LanguagePreferences::default());
