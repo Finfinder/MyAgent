@@ -46,4 +46,29 @@ describe('engine secret scrubber & zero-secret-in-prompt policy', () => {
     ]);
     expect(extractVaultHandles(policy.safePrompt)).toHaveLength(2);
   });
+
+  it('scrubs JSON-quoted credential keys, prefix-bypass values, and truncated PEM blocks', () => {
+    const jsonPayload = '{"password":"PlaintextPassword!","api_key":"vault://safe-1#apiKey"}';
+    const jsonPolicy = enforceZeroSecretPrompt(jsonPayload);
+    expect(jsonPolicy.hadLeaks).toBe(true);
+    expect(jsonPolicy.safePrompt).toBe(
+      '{"password":"[REDACTED:secret_value]","api_key":"vault://safe-1#apiKey"}',
+    );
+    expect(() => JSON.parse(jsonPolicy.safePrompt)).not.toThrow();
+
+    const bypassPayload = [
+      'password="vault://entry actualPlaintextPassword!"',
+      'password="[REDACTED]actualPlaintextPassword!"',
+      'password=[REDACTED]actualPlaintextPassword!',
+      'Authorization: Bearer vault://entry:leakedToken',
+      '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw_truncated',
+    ].join('\n');
+
+    const bypassRes = scrubText(bypassPayload, 'http_response');
+    expect(bypassRes.redactionCount).toBe(5);
+    expect(bypassRes.scrubbedText).not.toContain('actualPlaintextPassword!');
+    expect(bypassRes.scrubbedText).not.toContain('leakedToken');
+    expect(bypassRes.scrubbedText).not.toContain('MIIEvQIBADANBgkqhkiG9w0');
+    expect(bypassRes.scrubbedText).toContain('[REDACTED:pem_private_key]');
+  });
 });

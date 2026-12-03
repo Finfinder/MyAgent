@@ -152,8 +152,11 @@ fn delete_vault_entry(state: State<'_, AppState>, id: String) -> Result<(), Stri
 #[tauri::command]
 fn lock_vault(state: State<'_, AppState>) -> Result<VaultStatus, String> {
     let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
-    state.vault.lock(&conn).map_err(|e| e.to_string())?;
+    let lock_result = state.vault.lock(&conn);
+    // Always drop vault secret patterns from scrubber RAM even if the SQLite audit write fails,
+    // because CredentialVault::lock clears the in-memory MEK before recording the audit log.
     state.scrubber.clear_vault_secrets();
+    lock_result.map_err(|e| e.to_string())?;
     state.vault.status(&conn).map_err(|e| e.to_string())
 }
 

@@ -20,12 +20,16 @@ export interface PromptPolicyResult {
 }
 
 const VAULT_HANDLE_RE = /vault:\/\/([A-Za-z0-9_-]+)(?:#([A-Za-z0-9_.-]+))?/g;
+const SAFE_PLACEHOLDER_FULL_RE =
+  /^(?:vault:\/\/[A-Za-z0-9_-]+(?:#[A-Za-z0-9_.-]+)?|\[REDACTED:(?:vault:\/\/[A-Za-z0-9_-]+(?:#[A-Za-z0-9_.-]+)?|[a-z0-9_]+)\])$/;
 const PEM_PRIVATE_KEY_RE =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+const PEM_PRIVATE_KEY_UNTERMINATED_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/g;
 const URL_CREDENTIALS_RE = /\b(https?|wss?|ftp|imaps?|smtps?):\/\/([^/\s:@]+):([^/\s@]+)@/gi;
-const AUTH_HEADER_RE = /(authorization\s*[:=]\s*(?:bearer|basic|token)\s+)([^\s"';,\r\n]+)/gi;
+const AUTH_HEADER_RE =
+  /(authorization["']?\s*[:=]\s*["']?(?:bearer|basic|token)\s+)([^\s"';,\r\n]+)/gi;
 const GENERIC_SECRET_KV_RE =
-  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret[_-]?key|private[_-]?key|totp[_-]?seed)\s*([:=])\s*("([^"\r\n]{4,})"|'([^'\r\n]{4,})'|([^\s,;'"}\]]{4,}))/gi;
+  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret[_-]?key|private[_-]?key|totp[_-]?seed)(["']?\s*[:=]\s*)("([^"\r\n]{4,})"|'([^'\r\n]{4,})'|((?:[^\s,;'"}[\]]|\[[^\s,;'"}[\]]*\])+(?:\[[^\s,;'"}[\]]*)?|\[[^\s,;'"}[\]]+))/gi;
 
 const SIMPLE_PATTERN_RULES: ReadonlyArray<{
   category: string;
@@ -74,8 +78,12 @@ const SIMPLE_PATTERN_RULES: ReadonlyArray<{
   },
 ];
 
+/**
+ * Exempts ONLY complete valid opaque `vault://<id>` handles or generated `[REDACTED:...]`
+ * markers — never values that only start with a safe-looking prefix followed by plaintext.
+ */
 function isSafePlaceholder(value: string): boolean {
-  return value.startsWith('vault://') || value.startsWith('[REDACTED');
+  return SAFE_PLACEHOLDER_FULL_RE.test(value);
 }
 
 /**
@@ -102,7 +110,7 @@ export function extractVaultHandles(text: string): VaultHandleRef[] {
 /**
  * Defense-in-depth TypeScript Secret Scrubber for the orchestration sidecar.
  * Masks leaked credentials in terminal outputs, browser snapshots, HTTP responses,
- * tool results, and prompts while keeping opaque `vault://<id>` handles intact.
+ * tool results, and prompts while keeping complete opaque `vault://<id>` handles intact.
  */
 export function scrubText(input: string, channel?: ScrubChannel): ScrubResult {
   if (channel !== undefined) {
@@ -114,6 +122,12 @@ export function scrubText(input: string, channel?: ScrubChannel): ScrubResult {
   let current = input;
 
   current = current.replace(PEM_PRIVATE_KEY_RE, () => {
+    redactionCount += 1;
+    categories.add('pem_private_key');
+    return '[REDACTED:pem_private_key]';
+  });
+
+  current = current.replace(PEM_PRIVATE_KEY_UNTERMINATED_RE, () => {
     redactionCount += 1;
     categories.add('pem_private_key');
     return '[REDACTED:pem_private_key]';
@@ -161,7 +175,7 @@ export function scrubText(input: string, channel?: ScrubChannel): ScrubResult {
     ) => {
       const quote = doubleQuoted !== undefined ? '"' : singleQuoted !== undefined ? "'" : '';
       const value = doubleQuoted ?? singleQuoted ?? bare ?? '';
-      if (isSafePlaceholder(value)) {
+      if (value.length < 4 || isSafePlaceholder(value)) {
         return full;
       }
       redactionCount += 1;
