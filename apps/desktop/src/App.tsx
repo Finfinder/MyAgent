@@ -32,6 +32,7 @@ import { CredentialVaultCard } from './components/settings/CredentialVaultCard';
 import { FolderPoliciesCard } from './components/settings/FolderPoliciesCard';
 import { HardwareSettingsCard } from './components/settings/HardwareSettingsCard';
 import { LanguageSettingsCard } from './components/settings/LanguageSettingsCard';
+import { SandboxManagerCard } from './components/settings/SandboxManagerCard';
 import { SecurityAuditCard } from './components/settings/SecurityAuditCard';
 import { SidebarPreferencesCard } from './components/settings/SidebarPreferencesCard';
 
@@ -557,6 +558,7 @@ export function App() {
                 <CredentialVaultCard onVaultMutated={() => setAuditRefreshSignal((v) => v + 1)} />
                 <FolderPoliciesCard onPolicyMutated={() => setAuditRefreshSignal((v) => v + 1)} />
                 <CommandGuardCard onGuardMutated={() => setAuditRefreshSignal((v) => v + 1)} />
+                <SandboxManagerCard onSandboxMutated={() => setAuditRefreshSignal((v) => v + 1)} />
                 <SecurityAuditCard refreshSignal={auditRefreshSignal} />
               </div>
             )}

@@ -213,5 +213,44 @@
       "rejected": "Rejected",
       "expired": "Expired"
     }
+  },
+  "sandbox": {
+    "sectionTitle": "Sandbox Manager",
+    "sectionDescription": "Isolated execution of commands and tools via Docker / Podman / WSL2 or zero-config native Windows AppContainer + Job Objects (no Docker required) with CPU/RAM caps, network toggle, and explicit folder mounts.",
+    "refreshButton": "Detect runtimes",
+    "detectedRuntimesTitle": "Detected Isolation Runtimes",
+    "recommendedBadge": "Recommended: {{backend}}",
+    "availableLabel": "Available",
+    "unavailableLabel": "Unavailable",
+    "backendLabel": "Preferred Backend",
+    "memoryLimitLabel": "RAM Limit (MB)",
+    "cpuLimitLabel": "CPU Limit (%)",
+    "timeoutLabel": "Timeout (sec)",
+    "containerImageLabel": "Container Image (Docker / Podman)",
+    "networkToggleLabel": "Allow network access inside sandbox",
+    "saveConfigButton": "Save sandbox settings",
+    "savedNotice": "Saved",
+    "testRunnerTitle": "Sandbox Isolation Runner",
+    "mountHostLabel": "Optional host folder (policy-validated)",
+    "mountHostPlaceholder": "e.g. C:\\Work\\DocsRO",
+    "mountTargetLabel": "Container mount path",
+    "mountModeLabel": "Mount mode",
+    "mountModes": {
+      "ro": "Read-Only (:ro)",
+      "rw": "Read-Write (:rw)"
+    },
+    "commandLabel": "Command to execute inside sandbox",
+    "commandPlaceholder": "e.g. echo sandbox_ready",
+    "runButton": "Run in Sandbox",
+    "timedOutLabel": "Timed out (process tree terminated)",
+    "exitCodeLabel": "Exit code: {{code}}",
+    "durationLabel": "{{ms}} ms",
+    "backends": {
+      "auto": "Auto (best available)",
+      "docker": "Docker Engine",
+      "podman": "Podman",
+      "wsl2": "WSL2",
+      "windows_native": "Windows AppContainer + Job Objects"
+    }
   }
 }

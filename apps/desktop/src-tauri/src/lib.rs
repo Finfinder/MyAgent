@@ -2,6 +2,7 @@ mod command_guard;
 mod data_dir;
 mod db;
 mod fs_guard;
+mod sandbox;
 mod scrubber;
 mod supervisor;
 mod telemetry;
@@ -18,6 +19,10 @@ use crate::command_guard::{
 };
 use crate::db::{AppSettings, AuditLogEntry, LanguagePreferences, SidebarLayout};
 use crate::fs_guard::{FsPolicyGuard, FsPolicyRule, ShadowBackupEntry};
+use crate::sandbox::{
+    SandboxConfig, SandboxEnvironmentStatus, SandboxExecutionResult, SandboxManager,
+    SandboxMountSpec,
+};
 use crate::scrubber::{ScrubResult, SecretScrubber};
 use crate::supervisor::{ProcessSupervisor, SidecarStatus};
 use crate::telemetry::{HardwareTelemetry, TelemetryMonitor};
@@ -33,6 +38,7 @@ pub struct AppState {
     pub scrubber: Arc<SecretScrubber>,
     pub fs_guard: Arc<FsPolicyGuard>,
     pub command_guard: Arc<CommandGuard>,
+    pub sandbox: Arc<SandboxManager>,
 }
 
 #[derive(Debug, Serialize)]
@@ -445,6 +451,65 @@ async fn set_fs_policy_ntfs_deny_delete(
 }
 
 #[tauri::command]
+async fn get_sandbox_environment(
+    state: State<'_, AppState>,
+) -> Result<SandboxEnvironmentStatus, String> {
+    let sandbox = Arc::clone(&state.sandbox);
+    tauri::async_runtime::spawn_blocking(move || sandbox.detect_environment())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_sandbox_config(state: State<'_, AppState>) -> Result<SandboxConfig, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state.sandbox.get_config(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_sandbox_config(
+    state: State<'_, AppState>,
+    config: SandboxConfig,
+) -> Result<SandboxConfig, String> {
+    let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .sandbox
+        .set_config(&mut conn, config)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn run_sandbox_command(
+    state: State<'_, AppState>,
+    command: String,
+    mounts: Option<Vec<SandboxMountSpec>>,
+    backend_override: Option<String>,
+    config_override: Option<SandboxConfig>,
+) -> Result<SandboxExecutionResult, String> {
+    let db_conn = Arc::clone(&state.db_conn);
+    let fs_guard = Arc::clone(&state.fs_guard);
+    let scrubber = Arc::clone(&state.scrubber);
+    let sandbox = Arc::clone(&state.sandbox);
+    let mounts = mounts.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        sandbox
+            .execute_command_shared(
+                &db_conn,
+                &fs_guard,
+                &scrubber,
+                "user",
+                &command,
+                &mounts,
+                backend_override.as_deref(),
+                config_override,
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn ping_engine(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let status = state.supervisor.status();
     if !status.running || status.port == 0 {
@@ -506,6 +571,7 @@ pub fn run() {
     let fs_guard =
         Arc::new(FsPolicyGuard::new(&data_dir).expect("failed to initialize FS Policy Guard"));
     let command_guard = Arc::new(CommandGuard::new());
+    let sandbox = Arc::new(SandboxManager::new());
 
     let engine_entry = resolve_engine_entrypoint();
     let supervisor = Arc::new(ProcessSupervisor::new(data_dir.clone(), engine_entry));
@@ -528,6 +594,7 @@ pub fn run() {
             scrubber,
             fs_guard,
             command_guard,
+            sandbox,
         })
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -568,6 +635,10 @@ pub fn run() {
             decide_hitl_approval,
             get_fs_policy_ntfs_deny_delete,
             set_fs_policy_ntfs_deny_delete,
+            get_sandbox_environment,
+            get_sandbox_config,
+            set_sandbox_config,
+            run_sandbox_command,
             ping_engine
         ])
         .build(tauri::generate_context!())

@@ -354,3 +354,83 @@ export const NtfsAclStatusSchema = z.object({
   details: z.string(),
 });
 export type NtfsAclStatus = z.infer<typeof NtfsAclStatusSchema>;
+
+/**
+ * Supported execution sandbox backends.
+ */
+export const SandboxBackendKindSchema = z.enum([
+  'auto',
+  'docker',
+  'podman',
+  'wsl2',
+  'windows_native',
+]);
+export type SandboxBackendKind = z.infer<typeof SandboxBackendKindSchema>;
+
+export const SandboxResolvedBackendSchema = z.enum(['docker', 'podman', 'wsl2', 'windows_native']);
+export type SandboxResolvedBackend = z.infer<typeof SandboxResolvedBackendSchema>;
+
+/**
+ * Auto-detection probe result for a single sandbox runtime.
+ */
+export const SandboxBackendProbeSchema = z.object({
+  backend: SandboxResolvedBackendSchema,
+  available: z.boolean(),
+  version: z.string().nullable(),
+  details: z.string(),
+});
+export type SandboxBackendProbe = z.infer<typeof SandboxBackendProbeSchema>;
+
+/**
+ * Aggregated host sandbox environment probe (Docker, Podman, WSL2, Windows AppContainer/Job Objects).
+ */
+export const SandboxEnvironmentStatusSchema = z.object({
+  platform: z.string().min(1),
+  recommendedBackend: SandboxResolvedBackendSchema.nullable(),
+  backends: z.array(SandboxBackendProbeSchema),
+});
+export type SandboxEnvironmentStatus = z.infer<typeof SandboxEnvironmentStatusSchema>;
+
+/**
+ * Persisted sandbox configuration stored in SQLite `app_settings`.
+ */
+export const SandboxConfigSchema = z.object({
+  preferredBackend: SandboxBackendKindSchema,
+  memoryLimitMb: z.number().int().min(64).max(32768),
+  cpuLimitPercent: z.number().int().min(10).max(100),
+  maxProcesses: z.number().int().min(4).max(256),
+  timeoutSeconds: z.number().int().min(1).max(600),
+  networkEnabled: z.boolean(),
+  containerImage: z.string().min(1).max(256),
+});
+export type SandboxConfig = z.infer<typeof SandboxConfigSchema>;
+
+/**
+ * Explicit mount specification (`:ro` or `:rw`) validated against `FsPolicyGuard`.
+ */
+export const SandboxMountModeSchema = z.enum(['ro', 'rw']);
+export type SandboxMountMode = z.infer<typeof SandboxMountModeSchema>;
+
+export const SandboxMountSpecSchema = z.object({
+  hostPath: z.string().min(1),
+  containerPath: z.string().min(1),
+  mode: SandboxMountModeSchema,
+});
+export type SandboxMountSpec = z.infer<typeof SandboxMountSpecSchema>;
+
+/**
+ * Result of executing a command inside an isolated sandbox.
+ */
+export const SandboxExecutionResultSchema = z.object({
+  runId: z.string().min(1),
+  backendUsed: SandboxResolvedBackendSchema,
+  exitCode: z.number().int().nullable(),
+  timedOut: z.boolean(),
+  stdout: z.string(),
+  stderr: z.string(),
+  durationMs: z.number().int().nonnegative(),
+  scratchDir: z.string().min(1),
+  networkEnabled: z.boolean(),
+  mountsApplied: z.array(SandboxMountSpecSchema),
+});
+export type SandboxExecutionResult = z.infer<typeof SandboxExecutionResultSchema>;
