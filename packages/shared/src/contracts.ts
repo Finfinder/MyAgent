@@ -153,3 +153,50 @@ export const HardwareTelemetrySchema = z.object({
   sampledAtEpochMs: z.number().int().nonnegative(),
 });
 export type HardwareTelemetry = z.infer<typeof HardwareTelemetrySchema>;
+
+/**
+ * Supported secret categories stored inside the encrypted Credential Vault.
+ */
+export const VaultEntryTypeSchema = z.enum([
+  'api_key',
+  'oauth_token',
+  'smtp_imap',
+  'cloud_storage',
+  'website_login',
+]);
+export type VaultEntryType = z.infer<typeof VaultEntryTypeSchema>;
+
+/**
+ * Master key protection mode for the local Credential Vault.
+ */
+export const VaultProtectionModeSchema = z.enum([
+  'os_keychain',
+  'master_password',
+  'windows_hello',
+]);
+export type VaultProtectionMode = z.infer<typeof VaultProtectionModeSchema>;
+
+/**
+ * Non-secret metadata summary returned to the UI for a stored credential.
+ */
+export const VaultEntrySummarySchema = z.object({
+  id: z.string().min(1),
+  handle: z.string().startsWith('vault://'),
+  entryType: VaultEntryTypeSchema,
+  name: z.string().min(1),
+  serviceUrl: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type VaultEntrySummary = z.infer<typeof VaultEntrySummarySchema>;
+
+/**
+ * Current lock state and protection metadata of the Credential Vault.
+ */
+export const VaultStatusSchema = z.object({
+  locked: z.boolean(),
+  protectionMode: VaultProtectionModeSchema,
+  entryCount: z.number().int().nonnegative(),
+  windowsHelloAvailable: z.boolean(),
+});
+export type VaultStatus = z.infer<typeof VaultStatusSchema>;

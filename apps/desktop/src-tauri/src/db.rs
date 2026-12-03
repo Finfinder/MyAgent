@@ -97,6 +97,31 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 "#;
 
+const MIGRATION_002: &str = r#"
+CREATE TABLE IF NOT EXISTS vault_entries (
+    id TEXT PRIMARY KEY,
+    entry_type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    service_url TEXT,
+    nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS vault_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    vault_id TEXT NOT NULL DEFAULT '',
+    protection_mode TEXT NOT NULL DEFAULT 'os_keychain',
+    kdf_salt BLOB,
+    wrapped_mek_nonce BLOB,
+    wrapped_mek BLOB,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+INSERT OR IGNORE INTO vault_meta (id, vault_id, protection_mode) VALUES (1, '', 'os_keychain');
+"#;
+
 /// Opens the SQLite database in WAL mode and runs pending schema migrations.
 pub fn init_database(db_path: &Path) -> Result<Connection, DbError> {
     let conn = Connection::open(db_path)?;
@@ -111,19 +136,94 @@ pub fn init_database(db_path: &Path) -> Result<Connection, DbError> {
 fn run_migrations(conn: &Connection) -> Result<(), DbError> {
     conn.execute_batch(MIGRATION_001)?;
 
-    let already_applied: i64 = conn.query_row(
+    let v1_applied: i64 = conn.query_row(
         "SELECT COUNT(*) FROM schema_migrations WHERE version = 1",
         [],
         |row| row.get(0),
     )?;
 
-    if already_applied == 0 {
+    if v1_applied == 0 {
         conn.execute(
             "INSERT INTO schema_migrations (version) VALUES (?1)",
             [1_i64],
         )?;
     }
 
+    let v2_applied: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = 2",
+        [],
+        |row| row.get(0),
+    )?;
+
+    if v2_applied == 0 {
+        conn.execute_batch(MIGRATION_002)?;
+        conn.execute(
+            "INSERT INTO schema_migrations (version) VALUES (?1)",
+            [2_i64],
+        )?;
+    }
+
+    ensure_vault_identity(conn)?;
+
+    Ok(())
+}
+
+/// Ensures `vault_meta` contains a persistent unique `vault_id` so separate databases
+/// (e.g. via `MYAGENT_DATA_DIR`) never collide in the host OS keychain.
+fn ensure_vault_identity(conn: &Connection) -> Result<(), DbError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(vault_meta)")?;
+    let has_vault_id = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|col| col == "vault_id");
+
+    if !has_vault_id {
+        conn.execute(
+            "ALTER TABLE vault_meta ADD COLUMN vault_id TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+
+    let existing_id: Option<String> = conn
+        .query_row("SELECT vault_id FROM vault_meta WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .optional()?;
+
+    match existing_id {
+        None => {
+            let new_id = uuid::Uuid::new_v4().to_string();
+            conn.execute(
+                "INSERT INTO vault_meta (id, vault_id, protection_mode) VALUES (1, ?1, 'os_keychain')",
+                [new_id],
+            )?;
+        }
+        Some(id) if id.trim().is_empty() => {
+            let new_id = uuid::Uuid::new_v4().to_string();
+            conn.execute(
+                "UPDATE vault_meta SET vault_id = ?1, updated_at = datetime('now') WHERE id = 1",
+                [new_id],
+            )?;
+        }
+        Some(_) => {}
+    }
+
+    Ok(())
+}
+
+/// Appends a non-secret security/operational event to `audit_logs`.
+pub fn record_audit_log(
+    conn: &Connection,
+    actor: &str,
+    action: &str,
+    target: Option<&str>,
+    status: &str,
+    details: Option<&str>,
+) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO audit_logs (actor, action, target, status, details) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![actor, action, target, status, details],
+    )?;
     Ok(())
 }
 
@@ -292,7 +392,7 @@ mod tests {
                 row.get(0)
             })
             .expect("count migrations");
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
 
         let defaults = get_language_preferences(&conn2).expect("read defaults");
         assert_eq!(defaults, LanguagePreferences::default());

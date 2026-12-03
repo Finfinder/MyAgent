@@ -27,6 +27,7 @@ import { CommandPalette, type CommandPaletteItem } from './components/layout/Com
 import { Sidebar } from './components/layout/Sidebar';
 import { WorkspacePlaceholder } from './components/layout/WorkspacePlaceholder';
 import { AppearanceSettingsCard } from './components/settings/AppearanceSettingsCard';
+import { CredentialVaultCard } from './components/settings/CredentialVaultCard';
 import { HardwareSettingsCard } from './components/settings/HardwareSettingsCard';
 import { LanguageSettingsCard } from './components/settings/LanguageSettingsCard';
 import { SidebarPreferencesCard } from './components/settings/SidebarPreferencesCard';
@@ -42,7 +43,7 @@ interface ErrorState {
   message: string;
 }
 
-type SettingsSection = 'general' | 'hardware' | 'diagnostics';
+type SettingsSection = 'general' | 'hardware' | 'security' | 'diagnostics';
 
 const DEFAULT_PREFERENCES: LanguagePreferences = {
   uiLanguage: 'pl',
@@ -442,7 +443,12 @@ export function App() {
       ? 'mt-1 font-mono text-amber-600 dark:text-amber-400'
       : 'mt-1 font-mono text-emerald-600 dark:text-emerald-400';
 
-  const settingsSections: readonly SettingsSection[] = ['general', 'hardware', 'diagnostics'];
+  const settingsSections: readonly SettingsSection[] = [
+    'general',
+    'hardware',
+    'security',
+    'diagnostics',
+  ];
 
   return (
     <div className="flex h-screen overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
@@ -541,6 +547,8 @@ export function App() {
                 onUpdate={handleUpdateHardwareSettings}
               />
             )}
+
+            {settingsSection === 'security' && <CredentialVaultCard />}
 
             {settingsSection === 'diagnostics' && (
               <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-950/70">

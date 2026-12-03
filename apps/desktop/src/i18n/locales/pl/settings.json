@@ -26,6 +26,7 @@
   "sections": {
     "general": "Ogólne",
     "hardware": "Sprzęt i GPU",
+    "security": "Bezpieczeństwo",
     "diagnostics": "Diagnostyka i Logi"
   },
   "appearance": {
@@ -71,5 +72,59 @@
   "diagnostics": {
     "sectionTitle": "Diagnostyka i Logi",
     "sectionDescription": "Stan rdzenia Tauri/Rust, lokalnej bazy SQLite (WAL) oraz uwierzytelnionego sidecara TypeScript."
+  },
+  "vault": {
+    "sectionTitle": "Szyfrowany Sejf Poświadczeń",
+    "sectionDescription": "Klucze API, tokeny OAuth, poczta IMAP/SMTP, dyski chmurowe i logowania WWW szyfrowane AES-256-GCM. Klucz główny (MEK) chroni sejf OS (DPAPI / Keychain) lub hasło Argon2id.",
+    "statusUnlocked": "Odblokowany",
+    "statusLocked": "Zablokowany",
+    "entriesCount": "Wpisy: {{count}}",
+    "protectionModeLabel": "Ochrona klucza głównego",
+    "modes": {
+      "os_keychain": "Sejf systemu OS (DPAPI / Keychain)",
+      "master_password": "Hasło główne (Argon2id)",
+      "windows_hello": "Windows Hello + DPAPI"
+    },
+    "lockButton": "Zablokuj sejf",
+    "unlockButton": "Odblokuj sejf",
+    "masterPasswordPlaceholder": "Wpisz hasło główne...",
+    "protectionTitle": "Opcjonalna ochrona dodatkowa",
+    "enableMasterPassword": "Ustaw hasło główne (Argon2id)",
+    "disableMasterPassword": "Wyłącz hasło główne",
+    "newMasterPasswordPlaceholder": "Nowe hasło główne (min. 8 znaków)",
+    "currentMasterPasswordPlaceholder": "Obecne hasło główne",
+    "windowsHelloLabel": "Odblokowanie Windows Hello",
+    "windowsHelloAvailable": "Dostępne na tym urządzeniu",
+    "windowsHelloUnavailable": "Niedostępne na tym urządzeniu",
+    "enableWindowsHello": "Włącz Windows Hello",
+    "disableWindowsHello": "Wyłącz Windows Hello",
+    "addEntryTitle": "Dodaj zaszyfrowane poświadczenie",
+    "entryTypeLabel": "Typ poświadczenia",
+    "nameLabel": "Nazwa",
+    "namePlaceholder": "np. OpenAI Personal lub Gmail Praca",
+    "serviceUrlLabel": "Adres URL / Host (opcjonalnie)",
+    "serviceUrlPlaceholder": "np. https://api.openai.com",
+    "addButton": "Zaszyfruj i zapisz",
+    "savedEntriesTitle": "Zapisane poświadczenia (tylko metadane)",
+    "emptyEntries": "Brak zapisanych poświadczeń w sejfie.",
+    "copyHandleLabel": "Kopiuj uchwyt dla {{name}}",
+    "copiedHandle": "Skopiowano",
+    "deleteEntryLabel": "Usuń wpis {{name}}",
+    "types": {
+      "api_key": "Klucz API",
+      "oauth_token": "Token OAuth",
+      "smtp_imap": "Poczta (IMAP / SMTP)",
+      "cloud_storage": "Dysk chmurowy",
+      "website_login": "Logowanie WWW"
+    },
+    "fields": {
+      "apiKey": "Klucz API",
+      "accessToken": "Access Token",
+      "refreshToken": "Refresh Token (opcjonalnie)",
+      "username": "Login / E-mail",
+      "password": "Hasło / Hasło aplikacji",
+      "clientSecret": "Client Secret (opcjonalnie)",
+      "totpSeed": "Klucz 2FA TOTP (opcjonalnie)"
+    }
   }
 }
