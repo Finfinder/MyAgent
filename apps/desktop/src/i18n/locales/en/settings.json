@@ -22,5 +22,54 @@
     "hiddenLabel": "Hidden",
     "toggleTabVisibility": "Toggle {{label}} tab visibility",
     "savedNotice": "Sidebar layout saved to SQLite."
+  },
+  "sections": {
+    "general": "General",
+    "hardware": "Hardware & GPU",
+    "diagnostics": "Diagnostics & Logs"
+  },
+  "appearance": {
+    "sectionTitle": "Appearance & Theme",
+    "sectionDescription": "Switch between the default Unsloth-inspired dark theme and light theme.",
+    "themeLabel": "Interface Theme",
+    "dark": "Dark",
+    "light": "Light",
+    "savedNotice": "Theme saved to SQLite."
+  },
+  "hardware": {
+    "sectionTitle": "Hardware & GPU Configuration",
+    "sectionDescription": "Select the preferred compute backend for local models and an optional VRAM limit.",
+    "backendLabel": "Compute Backend",
+    "backendHint": "Used by local llama.cpp and stable-diffusion.cpp inference engines.",
+    "vramLimitLabel": "VRAM Limit (GB)",
+    "vramLimitPlaceholder": "Unlimited (e.g. 12)",
+    "vramLimitHint": "Leave empty to allow automatic use of available VRAM.",
+    "saveVramButton": "Save limit",
+    "invalidVram": "Enter a valid non-negative number of GB.",
+    "savedNotice": "Hardware settings saved to SQLite.",
+    "liveTelemetryTitle": "Detected Resources & Temperatures",
+    "cpuTempLabel": "CPU Temperature",
+    "cpuTempSourceLabel": "CPU Sensor Source",
+    "cpuTempHint": "On Windows, enable Shared Memory Support in HWiNFO64 to read exact Ring-0 CPU core/package temperatures instead of the generic ACPI thermal zone.",
+    "cpuTempSources": {
+      "hwinfo": "HWiNFO64 (Shared Memory)",
+      "sysinfo": "OS Native Sensor",
+      "acpi-thermal-zone": "Windows ACPI Thermal Zone"
+    },
+    "gpuTempLabel": "GPU Temperature",
+    "vramUsageLabel": "VRAM Usage",
+    "utilizationLabel": "GPU Utilization",
+    "backends": {
+      "auto": "Automatic (Auto)",
+      "cuda": "NVIDIA CUDA",
+      "vulkan": "Vulkan (AMD / Intel / NVIDIA)",
+      "rocm": "AMD ROCm",
+      "metal": "Apple Metal",
+      "cpu": "CPU Only"
+    }
+  },
+  "diagnostics": {
+    "sectionTitle": "Diagnostics & Logs",
+    "sectionDescription": "Status of the Tauri/Rust core, local SQLite (WAL) database, and authenticated TypeScript sidecar."
   }
 }

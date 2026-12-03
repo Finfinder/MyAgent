@@ -22,5 +22,54 @@
     "hiddenLabel": "Ukryta",
     "toggleTabVisibility": "Przełącz widoczność zakładki {{label}}",
     "savedNotice": "Układ menu zapisany w SQLite."
+  },
+  "sections": {
+    "general": "Ogólne",
+    "hardware": "Sprzęt i GPU",
+    "diagnostics": "Diagnostyka i Logi"
+  },
+  "appearance": {
+    "sectionTitle": "Wygląd i motyw",
+    "sectionDescription": "Przełącz między domyślnym ciemnym motywem w stylu Unsloth a jasnym motywem.",
+    "themeLabel": "Motyw interfejsu",
+    "dark": "Ciemny",
+    "light": "Jasny",
+    "savedNotice": "Motyw zapisany w SQLite."
+  },
+  "hardware": {
+    "sectionTitle": "Konfiguracja sprzętu i GPU",
+    "sectionDescription": "Wybierz preferowany backend obliczeniowy dla modeli lokalnych oraz opcjonalny limit VRAM.",
+    "backendLabel": "Backend obliczeniowy",
+    "backendHint": "Używany przez przyszłe silniki llama.cpp oraz stable-diffusion.cpp.",
+    "vramLimitLabel": "Limit VRAM (GB)",
+    "vramLimitPlaceholder": "Bez limitu (np. 12)",
+    "vramLimitHint": "Pozostaw puste, aby zezwolić na automatyczne wykorzystanie dostępnej pamięci VRAM.",
+    "saveVramButton": "Zapisz limit",
+    "invalidVram": "Podaj poprawną, nieujemną liczbę GB.",
+    "savedNotice": "Ustawienia sprzętu zapisane w SQLite.",
+    "liveTelemetryTitle": "Wykryte zasoby i temperatury",
+    "cpuTempLabel": "Temperatura CPU",
+    "cpuTempSourceLabel": "Źródło odczytu CPU",
+    "cpuTempHint": "Na Windows włącz „Wsparcie dla pamięci współdzielonej” (Shared Memory Support) w HWiNFO64, aby pobierać bezpośrednie temperatury rdzeni CPU zamiast ogólnego czujnika ACPI.",
+    "cpuTempSources": {
+      "hwinfo": "HWiNFO64 (Shared Memory)",
+      "sysinfo": "Czujnik systemowy OS",
+      "acpi-thermal-zone": "Windows ACPI Thermal Zone"
+    },
+    "gpuTempLabel": "Temperatura GPU",
+    "vramUsageLabel": "Pamięć VRAM",
+    "utilizationLabel": "Obciążenie GPU",
+    "backends": {
+      "auto": "Automatyczny (Auto)",
+      "cuda": "NVIDIA CUDA",
+      "vulkan": "Vulkan (AMD / Intel / NVIDIA)",
+      "rocm": "AMD ROCm",
+      "metal": "Apple Metal",
+      "cpu": "Tylko CPU"
+    }
+  },
+  "diagnostics": {
+    "sectionTitle": "Diagnostyka i Logi",
+    "sectionDescription": "Stan rdzenia Tauri/Rust, lokalnej bazy SQLite (WAL) oraz uwierzytelnionego sidecara TypeScript."
   }
 }

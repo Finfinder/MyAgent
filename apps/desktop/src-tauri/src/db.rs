@@ -18,6 +18,24 @@ pub struct SidebarLayout {
     pub collapsed: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub theme: String,
+    pub compute_backend: String,
+    pub vram_limit_gb: Option<f64>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: "dark".to_string(),
+            compute_backend: "auto".to_string(),
+            vram_limit_gb: None,
+        }
+    }
+}
+
 impl Default for SidebarLayout {
     fn default() -> Self {
         Self {
@@ -196,6 +214,58 @@ pub fn set_sidebar_layout(conn: &Connection, layout: &SidebarLayout) -> Result<(
     Ok(())
 }
 
+/// Reads persisted general and hardware settings from `app_preferences`.
+pub fn get_app_settings(conn: &Connection) -> Result<AppSettings, DbError> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_preferences WHERE key = 'app_settings'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    match raw {
+        Some(json) => serde_json::from_str::<AppSettings>(&json)
+            .map_err(|e| DbError::InvalidValue(format!("corrupt app_settings JSON: {e}"))),
+        None => Ok(AppSettings::default()),
+    }
+}
+
+/// Validates and persists general and hardware settings in `app_preferences`.
+pub fn set_app_settings(conn: &Connection, settings: &AppSettings) -> Result<(), DbError> {
+    if !matches!(settings.theme.as_str(), "dark" | "light") {
+        return Err(DbError::InvalidValue(format!(
+            "unsupported theme: {}",
+            settings.theme
+        )));
+    }
+    if !matches!(
+        settings.compute_backend.as_str(),
+        "auto" | "cuda" | "vulkan" | "rocm" | "metal" | "cpu"
+    ) {
+        return Err(DbError::InvalidValue(format!(
+            "unsupported computeBackend: {}",
+            settings.compute_backend
+        )));
+    }
+    if let Some(limit) = settings.vram_limit_gb {
+        if !limit.is_finite() || limit < 0.0 {
+            return Err(DbError::InvalidValue(format!(
+                "invalid vramLimitGb: {limit}"
+            )));
+        }
+    }
+
+    let json = serde_json::to_string(settings)
+        .map_err(|e| DbError::InvalidValue(format!("failed to serialize app_settings: {e}")))?;
+    conn.execute(
+        "INSERT INTO app_preferences (key, value, updated_at) VALUES ('app_settings', ?1, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+        [json],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,6 +327,25 @@ mod tests {
         set_sidebar_layout(&conn2, &custom_layout).expect("save sidebar layout");
         let loaded_layout = get_sidebar_layout(&conn2).expect("reload sidebar layout");
         assert_eq!(loaded_layout, custom_layout);
+
+        let default_settings = get_app_settings(&conn2).expect("read default settings");
+        assert_eq!(default_settings, AppSettings::default());
+
+        let updated_settings = AppSettings {
+            theme: "light".to_string(),
+            compute_backend: "cuda".to_string(),
+            vram_limit_gb: Some(12.5),
+        };
+        set_app_settings(&conn2, &updated_settings).expect("save app settings");
+        let loaded_settings = get_app_settings(&conn2).expect("reload app settings");
+        assert_eq!(loaded_settings, updated_settings);
+
+        let invalid_settings = AppSettings {
+            theme: "neon".to_string(),
+            compute_backend: "cuda".to_string(),
+            vram_limit_gb: Some(-1.0),
+        };
+        assert!(set_app_settings(&conn2, &invalid_settings).is_err());
 
         drop(conn2);
 

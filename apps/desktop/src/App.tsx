@@ -1,13 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { Languages, Moon, PanelLeftClose, RotateCcw, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
+  AppSettingsSchema,
+  HardwareTelemetrySchema,
   LanguagePreferencesSchema,
   SidebarLayoutSchema,
+  type AppSettings,
   type EngineHealth,
+  type HardwareTelemetry,
   type LanguagePreferences,
   type SidecarStatus,
   type SidebarLayout,
+  type ThemeMode,
 } from '@myagent/shared';
 import { setUiLanguage } from './i18n';
 import {
@@ -17,8 +23,11 @@ import {
   toggleTabVisibility,
   type NavTabDefinition,
 } from './navigation/NavRegistry';
+import { CommandPalette, type CommandPaletteItem } from './components/layout/CommandPalette';
 import { Sidebar } from './components/layout/Sidebar';
 import { WorkspacePlaceholder } from './components/layout/WorkspacePlaceholder';
+import { AppearanceSettingsCard } from './components/settings/AppearanceSettingsCard';
+import { HardwareSettingsCard } from './components/settings/HardwareSettingsCard';
 import { LanguageSettingsCard } from './components/settings/LanguageSettingsCard';
 import { SidebarPreferencesCard } from './components/settings/SidebarPreferencesCard';
 
@@ -29,24 +38,51 @@ interface BootstrapInfo {
 }
 
 interface ErrorState {
-  key: 'bootstrapFailed' | 'preferencesSaveFailed';
+  key: 'bootstrapFailed' | 'preferencesSaveFailed' | 'settingsSaveFailed';
   message: string;
 }
+
+type SettingsSection = 'general' | 'hardware' | 'diagnostics';
 
 const DEFAULT_PREFERENCES: LanguagePreferences = {
   uiLanguage: 'pl',
   aiLanguage: 'auto',
 };
 
+const DEFAULT_APP_SETTINGS: AppSettings = {
+  theme: 'dark',
+  computeBackend: 'auto',
+  vramLimitGb: null,
+};
+
 function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+function applyTheme(theme: ThemeMode): void {
+  if (typeof document === 'undefined') {
+    return;
+  }
+  document.documentElement.classList.toggle('dark', theme === 'dark');
+}
+
 export function App() {
-  const { t } = useTranslation(['common', 'errors', 'nav']);
+  const { t } = useTranslation(['common', 'errors', 'nav', 'settings']);
   const [info, setInfo] = useState<BootstrapInfo | null>(null);
   const [health, setHealth] = useState<EngineHealth | null>(null);
+  const [telemetry, setTelemetry] = useState<HardwareTelemetry | null>(null);
   const [preferences, setPreferences] = useState<LanguagePreferences>(DEFAULT_PREFERENCES);
+  const preferencesRef = useRef<LanguagePreferences>(DEFAULT_PREFERENCES);
+  const preferencesQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingPreferencesWritesRef = useRef(0);
+  const [preferencesSaving, setPreferencesSaving] = useState(false);
+
+  const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+  const appSettingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
+  const settingsQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingSettingsWritesRef = useRef(0);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+
   const [sidebarLayout, setSidebarLayout] = useState<SidebarLayout>(() =>
     createDefaultSidebarLayout(),
   );
@@ -54,35 +90,63 @@ export function App() {
   const layoutQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingLayoutWritesRef = useRef(0);
   const [layoutSaving, setLayoutSaving] = useState(false);
+
   const [activeTabId, setActiveTabId] = useState<string>('settings');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [registryVersion, setRegistryVersion] = useState(0);
   const [hydrated, setHydrated] = useState(() => !isTauriRuntime());
   const [errorState, setErrorState] = useState<ErrorState | null>(null);
 
   useEffect(() => navRegistry.subscribe(() => setRegistryVersion((v) => v + 1)), []);
 
+  // Global Ctrl+K / Cmd+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Initial one-time hydration
   useEffect(() => {
     let active = true;
     const load = async () => {
       if (!isTauriRuntime()) {
+        applyTheme(DEFAULT_APP_SETTINGS.theme);
         return;
       }
       try {
-        const [bootstrap, storedPrefs, storedLayout] = await Promise.all([
-          invoke<BootstrapInfo>('get_bootstrap_info'),
-          invoke<LanguagePreferences>('get_language_preferences'),
-          invoke<SidebarLayout>('get_sidebar_layout'),
-        ]);
+        const [bootstrap, storedPrefs, storedLayout, storedSettings, initialTelemetry] =
+          await Promise.all([
+            invoke<BootstrapInfo>('get_bootstrap_info'),
+            invoke<LanguagePreferences>('get_language_preferences'),
+            invoke<SidebarLayout>('get_sidebar_layout'),
+            invoke<AppSettings>('get_app_settings'),
+            invoke<HardwareTelemetry>('get_hardware_telemetry'),
+          ]);
         if (!active) return;
 
         setInfo(bootstrap);
         const parsedPrefs = LanguagePreferencesSchema.parse(storedPrefs);
+        preferencesRef.current = parsedPrefs;
         setPreferences(parsedPrefs);
         await setUiLanguage(parsedPrefs.uiLanguage);
 
         const parsedLayout = SidebarLayoutSchema.parse(storedLayout);
         sidebarLayoutRef.current = parsedLayout;
         setSidebarLayout(parsedLayout);
+
+        const parsedSettings = AppSettingsSchema.parse(storedSettings);
+        appSettingsRef.current = parsedSettings;
+        setAppSettings(parsedSettings);
+        applyTheme(parsedSettings.theme);
+
+        setTelemetry(HardwareTelemetrySchema.parse(initialTelemetry));
 
         const engineHealth = await invoke<EngineHealth>('ping_engine');
         if (!active) return;
@@ -103,7 +167,28 @@ export function App() {
     };
   }, []);
 
-  // Keep registryVersion referenced so plugin tab updates trigger re-render cleanly.
+  // Poll non-blocking hardware telemetry snapshot from Rust background monitor
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    let active = true;
+    const intervalId = window.setInterval(async () => {
+      try {
+        const snapshot = await invoke<HardwareTelemetry>('get_hardware_telemetry');
+        if (!active) return;
+        setTelemetry(HardwareTelemetrySchema.parse(snapshot));
+      } catch {
+        // Non-fatal: keep last known telemetry reading.
+      }
+    }, 2500);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, []);
+
   void registryVersion;
   const allTabs = navRegistry.resolveAllTabs(sidebarLayout);
   const visibleTabs = navRegistry.resolveVisibleTabs(sidebarLayout);
@@ -139,26 +224,77 @@ export function App() {
       }
     });
 
-    // Keep the queue alive even if a write fails so subsequent mutations still run.
     layoutQueueRef.current = run.catch(() => {});
     return run;
   };
 
-  const handleUpdatePreferences = async (next: LanguagePreferences) => {
-    setErrorState(null);
+  const mutateAppSettings = (updater: (current: AppSettings) => AppSettings): Promise<void> => {
+    pendingSettingsWritesRef.current += 1;
+    setSettingsSaving(true);
 
-    if (isTauriRuntime()) {
+    const run = settingsQueueRef.current.then(async () => {
+      setErrorState(null);
       try {
-        await invoke<LanguagePreferences>('set_language_preferences', { preferences: next });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        setErrorState({ key: 'preferencesSaveFailed', message });
-        throw err;
+        const next = updater(appSettingsRef.current);
+        if (isTauriRuntime()) {
+          try {
+            await invoke<AppSettings>('set_app_settings', { settings: next });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            setErrorState({ key: 'settingsSaveFailed', message });
+            throw err;
+          }
+        }
+        appSettingsRef.current = next;
+        setAppSettings(next);
+        applyTheme(next.theme);
+      } finally {
+        pendingSettingsWritesRef.current = Math.max(0, pendingSettingsWritesRef.current - 1);
+        setSettingsSaving(pendingSettingsWritesRef.current > 0);
       }
-    }
+    });
 
-    setPreferences(next);
-    await setUiLanguage(next.uiLanguage);
+    settingsQueueRef.current = run.catch(() => {});
+    return run;
+  };
+
+  const mutateLanguagePreferences = (
+    updater: (current: LanguagePreferences) => LanguagePreferences,
+  ): Promise<void> => {
+    pendingPreferencesWritesRef.current += 1;
+    setPreferencesSaving(true);
+
+    const run = preferencesQueueRef.current.then(async () => {
+      setErrorState(null);
+      try {
+        const next = updater(preferencesRef.current);
+        if (isTauriRuntime()) {
+          try {
+            await invoke<LanguagePreferences>('set_language_preferences', { preferences: next });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            setErrorState({ key: 'preferencesSaveFailed', message });
+            throw err;
+          }
+        }
+        preferencesRef.current = next;
+        setPreferences(next);
+        await setUiLanguage(next.uiLanguage);
+      } finally {
+        pendingPreferencesWritesRef.current = Math.max(0, pendingPreferencesWritesRef.current - 1);
+        setPreferencesSaving(pendingPreferencesWritesRef.current > 0);
+      }
+    });
+
+    preferencesQueueRef.current = run.catch(() => {});
+    return run;
+  };
+
+  const handleUpdatePreferences = async (patch: Partial<LanguagePreferences>) => {
+    if (!hydrated) {
+      return;
+    }
+    await mutateLanguagePreferences((current) => ({ ...current, ...patch }));
   };
 
   const handleToggleCollapse = () => {
@@ -194,6 +330,103 @@ export function App() {
     ).catch(() => {});
   };
 
+  const handleChangeTheme = async (theme: ThemeMode) => {
+    if (!hydrated) {
+      return;
+    }
+    await mutateAppSettings((current) => ({ ...current, theme }));
+  };
+
+  const handleUpdateHardwareSettings = async (next: AppSettings) => {
+    if (!hydrated) {
+      return;
+    }
+    await mutateAppSettings((current) => ({
+      ...current,
+      computeBackend: next.computeBackend,
+      vramLimitGb: next.vramLimitGb,
+    }));
+  };
+
+  const commandItems = useMemo<CommandPaletteItem[]>(() => {
+    const navCommands: CommandPaletteItem[] = visibleTabs.map((tab) => {
+      const label = tab.labelKey ? t(`nav:${tab.labelKey}`) : (tab.customLabel ?? tab.id);
+      return {
+        id: `nav:${tab.id}`,
+        label,
+        keywords: tab.id,
+        group: 'navigation',
+        icon: tab.icon,
+        onSelect: () => setActiveTabId(tab.id),
+      };
+    });
+
+    const nextTheme: ThemeMode = appSettings.theme === 'dark' ? 'light' : 'dark';
+    const nextLang = preferences.uiLanguage === 'pl' ? 'en' : 'pl';
+
+    const actionCommands: CommandPaletteItem[] = [
+      {
+        id: 'action:toggle-theme',
+        label:
+          nextTheme === 'light'
+            ? t('common:commandPalette.actions.switchToLight')
+            : t('common:commandPalette.actions.switchToDark'),
+        keywords: 'theme dark light motyw',
+        group: 'actions',
+        icon: nextTheme === 'light' ? Sun : Moon,
+        disabled: !hydrated || settingsSaving,
+        onSelect: () => {
+          void handleChangeTheme(nextTheme).catch(() => {});
+        },
+      },
+      {
+        id: 'action:toggle-language',
+        label:
+          nextLang === 'en'
+            ? t('common:commandPalette.actions.switchToEn')
+            : t('common:commandPalette.actions.switchToPl'),
+        keywords: 'language pl en polish english jezyk',
+        group: 'actions',
+        icon: Languages,
+        disabled: !hydrated || preferencesSaving,
+        onSelect: () => {
+          void handleUpdatePreferences({ uiLanguage: nextLang }).catch(() => {});
+        },
+      },
+      {
+        id: 'action:toggle-sidebar',
+        label: t('common:commandPalette.actions.toggleSidebar'),
+        keywords: 'sidebar collapse expand menu',
+        group: 'actions',
+        icon: PanelLeftClose,
+        disabled: !hydrated || layoutSaving,
+        onSelect: handleToggleCollapse,
+      },
+      {
+        id: 'action:reset-sidebar',
+        label: t('common:commandPalette.actions.resetSidebar'),
+        keywords: 'reset sidebar layout menu',
+        group: 'actions',
+        icon: RotateCcw,
+        disabled: !hydrated || layoutSaving,
+        onSelect: () => {
+          void handleResetLayout().catch(() => {});
+        },
+      },
+    ];
+
+    return [...navCommands, ...actionCommands];
+  }, [
+    visibleTabs,
+    appSettings.theme,
+    preferences.uiLanguage,
+    hydrated,
+    settingsSaving,
+    preferencesSaving,
+    layoutSaving,
+    t,
+  ]);
+
   const restartsLabel = info
     ? t('common:plurals.restarts', { count: info.sidecar.restartCount })
     : '';
@@ -206,20 +439,24 @@ export function App() {
 
   const engineStatusClass =
     health?.status === 'degraded'
-      ? 'mt-1 font-mono text-amber-400'
-      : 'mt-1 font-mono text-emerald-400';
+      ? 'mt-1 font-mono text-amber-600 dark:text-amber-400'
+      : 'mt-1 font-mono text-emerald-600 dark:text-emerald-400';
+
+  const settingsSections: readonly SettingsSection[] = ['general', 'hardware', 'diagnostics'];
 
   return (
-    <div className="flex h-screen overflow-hidden bg-zinc-950 text-zinc-100">
+    <div className="flex h-screen overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
       <Sidebar
         tabs={visibleTabs}
         activeTabId={activeTab?.id ?? 'settings'}
         collapsed={sidebarLayout.collapsed}
         collapseDisabled={!hydrated || layoutSaving}
         reorderDisabled={!hydrated || layoutSaving}
+        telemetry={telemetry}
         onSelectTab={setActiveTabId}
         onToggleCollapse={handleToggleCollapse}
         onReorderTabs={handleReorderTabs}
+        onOpenCommandPalette={() => setPaletteOpen(true)}
       />
 
       <main className="flex-1 overflow-y-auto">
@@ -227,90 +464,157 @@ export function App() {
           <div className="mx-auto max-w-3xl space-y-5 p-8">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <h1 className="text-2xl font-semibold tracking-tight text-white">
+                <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-white">
                   {t('nav:tabs.settings.label')}
                 </h1>
-                <p className="mt-1 text-sm text-zinc-400">{t('common:subtitle')}</p>
+                <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+                  {t('common:subtitle')}
+                </p>
               </div>
-              <span className="shrink-0 rounded-full border border-zinc-700 bg-zinc-800/80 px-3 py-1 text-xs font-medium text-zinc-300">
+              <span className="shrink-0 rounded-full border border-zinc-300 bg-zinc-100 px-3 py-1 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300">
                 {t('common:phaseBadge')}
               </span>
             </div>
 
             {errorState && (
-              <div className="rounded-lg border border-red-900/60 bg-red-950/40 p-3 text-sm text-red-300">
+              <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
                 {t(`errors:${errorState.key}`, { message: errorState.message })}
               </div>
             )}
 
-            <LanguageSettingsCard
-              preferences={preferences}
-              disabled={!hydrated}
-              onUpdate={handleUpdatePreferences}
-            />
-
-            <SidebarPreferencesCard
-              tabs={allTabs}
-              layout={sidebarLayout}
-              disabled={!hydrated || layoutSaving}
-              onToggleVisibility={handleToggleVisibility}
-              onResetLayout={handleResetLayout}
-            />
-
-            <div className="grid gap-3 text-sm">
-              <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-3">
-                <div className="text-xs uppercase tracking-wider text-zinc-500">
-                  {t('common:diagnostics.dataDirectory')}
-                </div>
-                <div className="mt-1 font-mono text-zinc-200">
-                  {info?.dataDir ?? t('common:status.loading')}
-                </div>
-              </div>
-              <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-3">
-                <div className="text-xs uppercase tracking-wider text-zinc-500">
-                  {t('common:diagnostics.sqliteDatabase')}
-                </div>
-                <div className="mt-1 font-mono text-zinc-200">
-                  {info?.dbPath ?? t('common:status.loading')}
-                </div>
-              </div>
-              <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-3">
-                <div className="text-xs uppercase tracking-wider text-zinc-500">
-                  {t('common:diagnostics.sidecarSupervisor')}
-                </div>
-                <div className="mt-1 font-mono text-zinc-200">
-                  {info
-                    ? t('common:diagnostics.sidecarSummary', {
-                        state: info.sidecar.running
-                          ? t('common:status.running')
-                          : t('common:status.stopped'),
-                        port: info.sidecar.port,
-                        pid: info.sidecar.pid ?? t('common:status.none'),
-                        restarts: restartsLabel,
-                      })
-                    : t('common:status.loading')}
-                </div>
-              </div>
-              <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-3">
-                <div className="text-xs uppercase tracking-wider text-zinc-500">
-                  {t('common:diagnostics.engineRpcHealth')}
-                </div>
-                <div className={engineStatusClass}>
-                  {health
-                    ? t('common:diagnostics.engineSummary', {
-                        status: engineStatusLabel,
-                        version: health.version,
-                        pid: health.pid,
-                      })
-                    : t('common:status.checking')}
-                </div>
-              </div>
+            {/* Settings Section Tabs */}
+            <div
+              role="tablist"
+              aria-label={t('nav:tabs.settings.label')}
+              className="flex flex-wrap gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800"
+            >
+              {settingsSections.map((section) => {
+                const isSelected = settingsSection === section;
+                return (
+                  <button
+                    key={section}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    onClick={() => setSettingsSection(section)}
+                    className={`rounded-lg px-3.5 py-1.5 text-sm font-medium transition-colors ${
+                      isSelected
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-zinc-200/70 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    {t(`settings:sections.${section}`)}
+                  </button>
+                );
+              })}
             </div>
+
+            {settingsSection === 'general' && (
+              <div className="space-y-5">
+                <AppearanceSettingsCard
+                  theme={appSettings.theme}
+                  disabled={!hydrated || settingsSaving}
+                  onChangeTheme={handleChangeTheme}
+                />
+
+                <LanguageSettingsCard
+                  preferences={preferences}
+                  disabled={!hydrated || preferencesSaving}
+                  onUpdate={handleUpdatePreferences}
+                />
+
+                <SidebarPreferencesCard
+                  tabs={allTabs}
+                  layout={sidebarLayout}
+                  disabled={!hydrated || layoutSaving}
+                  onToggleVisibility={handleToggleVisibility}
+                  onResetLayout={handleResetLayout}
+                />
+              </div>
+            )}
+
+            {settingsSection === 'hardware' && (
+              <HardwareSettingsCard
+                settings={appSettings}
+                telemetry={telemetry}
+                disabled={!hydrated || settingsSaving}
+                onUpdate={handleUpdateHardwareSettings}
+              />
+            )}
+
+            {settingsSection === 'diagnostics' && (
+              <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-950/70">
+                <div>
+                  <h2 className="text-base font-medium text-zinc-900 dark:text-white">
+                    {t('settings:diagnostics.sectionTitle')}
+                  </h2>
+                  <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                    {t('settings:diagnostics.sectionDescription')}
+                  </p>
+                </div>
+
+                <div className="grid gap-3 text-sm">
+                  <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900/50">
+                    <div className="text-xs uppercase tracking-wider text-zinc-500">
+                      {t('common:diagnostics.dataDirectory')}
+                    </div>
+                    <div className="mt-1 font-mono text-zinc-800 dark:text-zinc-200">
+                      {info?.dataDir ?? t('common:status.loading')}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900/50">
+                    <div className="text-xs uppercase tracking-wider text-zinc-500">
+                      {t('common:diagnostics.sqliteDatabase')}
+                    </div>
+                    <div className="mt-1 font-mono text-zinc-800 dark:text-zinc-200">
+                      {info?.dbPath ?? t('common:status.loading')}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900/50">
+                    <div className="text-xs uppercase tracking-wider text-zinc-500">
+                      {t('common:diagnostics.sidecarSupervisor')}
+                    </div>
+                    <div className="mt-1 font-mono text-zinc-800 dark:text-zinc-200">
+                      {info
+                        ? t('common:diagnostics.sidecarSummary', {
+                            state: info.sidecar.running
+                              ? t('common:status.running')
+                              : t('common:status.stopped'),
+                            port: info.sidecar.port,
+                            pid: info.sidecar.pid ?? t('common:status.none'),
+                            restarts: restartsLabel,
+                          })
+                        : t('common:status.loading')}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900/50">
+                    <div className="text-xs uppercase tracking-wider text-zinc-500">
+                      {t('common:diagnostics.engineRpcHealth')}
+                    </div>
+                    <div className={engineStatusClass}>
+                      {health
+                        ? t('common:diagnostics.engineSummary', {
+                            status: engineStatusLabel,
+                            version: health.version,
+                            pid: health.pid,
+                          })
+                        : t('common:status.checking')}
+                    </div>
+                  </div>
+                </div>
+              </section>
+            )}
           </div>
         ) : (
           activeTab && <WorkspacePlaceholder tab={activeTab} />
         )}
       </main>
+
+      <CommandPalette
+        open={paletteOpen}
+        items={commandItems}
+        onClose={() => setPaletteOpen(false)}
+      />
     </div>
   );
 }

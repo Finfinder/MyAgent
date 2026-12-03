@@ -29,5 +29,37 @@
     "tabs_one": "{{count}} zakładka",
     "tabs_few": "{{count}} zakładki",
     "tabs_many": "{{count}} zakładek"
+  },
+  "telemetry": {
+    "title": "Zasoby sprzętowe",
+    "cpu": "CPU",
+    "ram": "RAM",
+    "gpu": "GPU",
+    "vram": "VRAM",
+    "tempShort": "{{temp}}°C",
+    "gbPair": "{{used}} / {{total}} GB",
+    "gbTotalOnly": "{{total}} GB",
+    "percent": "{{value}}%",
+    "noGpu": "Brak wykrytego GPU",
+    "unavailable": "Niedostępne"
+  },
+  "commandPalette": {
+    "triggerLabel": "Paleta komend",
+    "shortcut": "Ctrl+K",
+    "dialogLabel": "Paleta komend",
+    "searchPlaceholder": "Wpisz nazwę zakładki lub akcji...",
+    "empty": "Brak pasujących komend.",
+    "groups": {
+      "navigation": "Nawigacja",
+      "actions": "Akcje"
+    },
+    "actions": {
+      "switchToLight": "Przełącz na jasny motyw",
+      "switchToDark": "Przełącz na ciemny motyw",
+      "switchToEn": "Zmień język interfejsu na Angielski (EN)",
+      "switchToPl": "Zmień język interfejsu na Polski (PL)",
+      "toggleSidebar": "Zwiń / rozwiń menu boczne",
+      "resetSidebar": "Przywróć domyślny układ menu"
+    }
   }
 }

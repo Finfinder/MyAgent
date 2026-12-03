@@ -22,17 +22,19 @@ export function WorkspacePlaceholder({ tab }: WorkspacePlaceholderProps) {
 
   return (
     <div className="flex h-full flex-col items-center justify-center p-8">
-      <div className="w-full max-w-xl rounded-2xl border border-zinc-800 bg-zinc-900/60 p-8 text-center shadow-lg">
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-zinc-700 bg-zinc-800/80 text-indigo-300">
+      <div className="w-full max-w-xl rounded-2xl border border-zinc-200 bg-white p-8 text-center shadow-lg dark:border-zinc-800 dark:bg-zinc-900/60">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-zinc-200 bg-zinc-100 text-indigo-600 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-indigo-300">
           <Icon className="h-6 w-6" />
         </div>
-        <h1 className="mt-4 text-2xl font-semibold tracking-tight text-white">{title}</h1>
+        <h1 className="mt-4 text-2xl font-semibold tracking-tight text-zinc-900 dark:text-white">
+          {title}
+        </h1>
         {targetPhase && (
-          <span className="mt-2 inline-block rounded-full border border-indigo-500/30 bg-indigo-950/40 px-3 py-0.5 text-xs font-medium text-indigo-300">
+          <span className="mt-2 inline-block rounded-full border border-indigo-500/30 bg-indigo-50 px-3 py-0.5 text-xs font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
             {t('placeholder.plannedBadge', { phase: targetPhase })}
           </span>
         )}
-        {description && <p className="mt-3 text-sm text-zinc-400">{description}</p>}
+        {description && <p className="mt-3 text-sm text-zinc-600 dark:text-zinc-400">{description}</p>}
         <p className="mt-4 text-xs text-zinc-500">{t('placeholder.readyNote')}</p>
       </div>
     </div>

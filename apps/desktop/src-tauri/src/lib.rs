@@ -1,20 +1,23 @@
 mod data_dir;
 mod db;
 mod supervisor;
+mod telemetry;
 
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::{Manager, RunEvent, State};
 
-use crate::db::{LanguagePreferences, SidebarLayout};
+use crate::db::{AppSettings, LanguagePreferences, SidebarLayout};
 use crate::supervisor::{ProcessSupervisor, SidecarStatus};
+use crate::telemetry::{HardwareTelemetry, TelemetryMonitor};
 
 pub struct AppState {
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
     pub db_conn: Mutex<rusqlite::Connection>,
     pub supervisor: Arc<ProcessSupervisor>,
+    pub telemetry: Arc<TelemetryMonitor>,
 }
 
 #[derive(Debug, Serialize)]
@@ -64,6 +67,27 @@ fn set_sidebar_layout(
     let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
     db::set_sidebar_layout(&conn, &layout).map_err(|e| e.to_string())?;
     Ok(layout)
+}
+
+#[tauri::command]
+fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    db::get_app_settings(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_app_settings(
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    db::set_app_settings(&conn, &settings).map_err(|e| e.to_string())?;
+    Ok(settings)
+}
+
+#[tauri::command]
+fn get_hardware_telemetry(state: State<'_, AppState>) -> HardwareTelemetry {
+    state.telemetry.snapshot()
 }
 
 #[tauri::command]
@@ -130,6 +154,8 @@ pub fn run() {
     }
 
     let supervisor_for_exit = Arc::clone(&supervisor);
+    let telemetry = Arc::new(TelemetryMonitor::start());
+    let telemetry_for_exit = Arc::clone(&telemetry);
 
     let app = tauri::Builder::default()
         .manage(AppState {
@@ -137,6 +163,7 @@ pub fn run() {
             db_path,
             db_conn: Mutex::new(conn),
             supervisor,
+            telemetry,
         })
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -151,6 +178,9 @@ pub fn run() {
             set_language_preferences,
             get_sidebar_layout,
             set_sidebar_layout,
+            get_app_settings,
+            set_app_settings,
+            get_hardware_telemetry,
             ping_engine
         ])
         .build(tauri::generate_context!())
@@ -158,6 +188,7 @@ pub fn run() {
 
     app.run(move |_app_handle, event| {
         if matches!(event, RunEvent::Exit) {
+            telemetry_for_exit.stop();
             supervisor_for_exit.stop();
         }
     });

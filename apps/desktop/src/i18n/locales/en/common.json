@@ -26,5 +26,37 @@
     "models_other": "{{count}} models",
     "tabs_one": "{{count}} tab",
     "tabs_other": "{{count}} tabs"
+  },
+  "telemetry": {
+    "title": "Hardware resources",
+    "cpu": "CPU",
+    "ram": "RAM",
+    "gpu": "GPU",
+    "vram": "VRAM",
+    "tempShort": "{{temp}}°C",
+    "gbPair": "{{used}} / {{total}} GB",
+    "gbTotalOnly": "{{total}} GB",
+    "percent": "{{value}}%",
+    "noGpu": "No GPU detected",
+    "unavailable": "Unavailable"
+  },
+  "commandPalette": {
+    "triggerLabel": "Command palette",
+    "shortcut": "Ctrl+K",
+    "dialogLabel": "Command Palette",
+    "searchPlaceholder": "Type a tab name or action...",
+    "empty": "No matching commands.",
+    "groups": {
+      "navigation": "Navigation",
+      "actions": "Actions"
+    },
+    "actions": {
+      "switchToLight": "Switch to light theme",
+      "switchToDark": "Switch to dark theme",
+      "switchToEn": "Switch interface language to English (EN)",
+      "switchToPl": "Switch interface language to Polish (PL)",
+      "toggleSidebar": "Toggle sidebar collapse",
+      "resetSidebar": "Reset sidebar to default layout"
+    }
   }
 }
