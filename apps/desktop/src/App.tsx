@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import {
@@ -49,6 +49,10 @@ export function App() {
   const [sidebarLayout, setSidebarLayout] = useState<SidebarLayout>(() =>
     createDefaultSidebarLayout(),
   );
+  const sidebarLayoutRef = useRef<SidebarLayout>(sidebarLayout);
+  const layoutQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingLayoutWritesRef = useRef(0);
+  const [layoutSaving, setLayoutSaving] = useState(false);
   const [activeTabId, setActiveTabId] = useState<string>('settings');
   const [registryVersion, setRegistryVersion] = useState(0);
   const [hydrated, setHydrated] = useState(() => !isTauriRuntime());
@@ -76,6 +80,7 @@ export function App() {
         await setUiLanguage(parsedPrefs.uiLanguage);
 
         const parsedLayout = SidebarLayoutSchema.parse(storedLayout);
+        sidebarLayoutRef.current = parsedLayout;
         setSidebarLayout(parsedLayout);
 
         const engineHealth = await invoke<EngineHealth>('ping_engine');
@@ -106,18 +111,36 @@ export function App() {
     visibleTabs[0] ??
     navRegistry.getTab('settings');
 
-  const persistSidebarLayout = async (next: SidebarLayout) => {
-    setErrorState(null);
-    if (isTauriRuntime()) {
+  const mutateSidebarLayout = (
+    updater: (current: SidebarLayout) => SidebarLayout,
+  ): Promise<void> => {
+    pendingLayoutWritesRef.current += 1;
+    setLayoutSaving(true);
+
+    const run = layoutQueueRef.current.then(async () => {
+      setErrorState(null);
       try {
-        await invoke<SidebarLayout>('set_sidebar_layout', { layout: next });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        setErrorState({ key: 'preferencesSaveFailed', message });
-        throw err;
+        const next = updater(sidebarLayoutRef.current);
+        if (isTauriRuntime()) {
+          try {
+            await invoke<SidebarLayout>('set_sidebar_layout', { layout: next });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            setErrorState({ key: 'preferencesSaveFailed', message });
+            throw err;
+          }
+        }
+        sidebarLayoutRef.current = next;
+        setSidebarLayout(next);
+      } finally {
+        pendingLayoutWritesRef.current = Math.max(0, pendingLayoutWritesRef.current - 1);
+        setLayoutSaving(pendingLayoutWritesRef.current > 0);
       }
-    }
-    setSidebarLayout(next);
+    });
+
+    // Keep the queue alive even if a write fails so subsequent mutations still run.
+    layoutQueueRef.current = run.catch(() => {});
+    return run;
   };
 
   const handleUpdatePreferences = async (next: LanguagePreferences) => {
@@ -138,19 +161,27 @@ export function App() {
   };
 
   const handleToggleCollapse = () => {
-    void persistSidebarLayout({
-      ...sidebarLayout,
-      collapsed: !sidebarLayout.collapsed,
-    }).catch(() => {});
+    if (!hydrated || layoutSaving) {
+      return;
+    }
+    void mutateSidebarLayout((current) => ({
+      ...current,
+      collapsed: !current.collapsed,
+    })).catch(() => {});
   };
 
   const handleToggleVisibility = async (tab: NavTabDefinition) => {
-    const next = toggleTabVisibility(sidebarLayout, tab);
-    await persistSidebarLayout(next);
+    if (!hydrated) {
+      return;
+    }
+    await mutateSidebarLayout((current) => toggleTabVisibility(current, tab));
   };
 
   const handleResetLayout = async () => {
-    await persistSidebarLayout(createDefaultSidebarLayout());
+    if (!hydrated) {
+      return;
+    }
+    await mutateSidebarLayout(() => createDefaultSidebarLayout());
   };
 
   const restartsLabel = info
@@ -174,6 +205,7 @@ export function App() {
         tabs={visibleTabs}
         activeTabId={activeTab?.id ?? 'settings'}
         collapsed={sidebarLayout.collapsed}
+        collapseDisabled={!hydrated || layoutSaving}
         onSelectTab={setActiveTabId}
         onToggleCollapse={handleToggleCollapse}
       />
@@ -208,7 +240,7 @@ export function App() {
             <SidebarPreferencesCard
               tabs={allTabs}
               layout={sidebarLayout}
-              disabled={!hydrated}
+              disabled={!hydrated || layoutSaving}
               onToggleVisibility={handleToggleVisibility}
               onResetLayout={handleResetLayout}
             />

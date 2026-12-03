@@ -6,6 +6,7 @@ interface SidebarProps {
   tabs: NavTabDefinition[];
   activeTabId: string;
   collapsed: boolean;
+  collapseDisabled?: boolean;
   onSelectTab: (tabId: string) => void;
   onToggleCollapse: () => void;
 }
@@ -14,6 +15,7 @@ export function Sidebar({
   tabs,
   activeTabId,
   collapsed,
+  collapseDisabled = false,
   onSelectTab,
   onToggleCollapse,
 }: SidebarProps) {
@@ -37,10 +39,11 @@ export function Sidebar({
         )}
         <button
           type="button"
+          disabled={collapseDisabled}
           onClick={onToggleCollapse}
           title={collapsed ? t('nav:sidebar.expand') : t('nav:sidebar.collapse')}
           aria-label={collapsed ? t('nav:sidebar.expand') : t('nav:sidebar.collapse')}
-          className="ml-auto rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
+          className="ml-auto rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
         </button>

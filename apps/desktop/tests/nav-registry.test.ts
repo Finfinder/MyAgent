@@ -81,4 +81,26 @@ describe('NavRegistry', () => {
     const reset = createDefaultSidebarLayout();
     expect(registry.resolveVisibleTabs(reset).map((t) => t.id)).toEqual(DEFAULT_TAB_ORDER);
   });
+
+  it('stale plugin cleanup does not remove a newer replacement registration', () => {
+    const registry = new NavRegistry();
+    const unregisterFirst = registry.registerPluginTab({
+      id: 'training',
+      pluginId: 'trainer-v1',
+      label: 'Training v1',
+    });
+    const unregisterSecond = registry.registerPluginTab({
+      id: 'training',
+      pluginId: 'trainer-v2',
+      label: 'Training v2',
+    });
+
+    // Stale cleanup from first registration must not delete the replacement
+    unregisterFirst();
+    expect(registry.getTab('training')?.customLabel).toBe('Training v2');
+
+    // Cleanup from the current registration removes it
+    unregisterSecond();
+    expect(registry.getTab('training')).toBeUndefined();
+  });
 });

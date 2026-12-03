@@ -20,6 +20,7 @@
     "requiredBadge": "Required",
     "visibleLabel": "Visible",
     "hiddenLabel": "Hidden",
+    "toggleTabVisibility": "Toggle {{label}} tab visibility",
     "savedNotice": "Sidebar layout saved to SQLite."
   }
 }

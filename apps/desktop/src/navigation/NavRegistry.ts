@@ -92,7 +92,7 @@ export class NavRegistry {
     if (this.coreTabs.has(entry.id)) {
       throw new Error(`Cannot override core tab id: ${entry.id}`);
     }
-    this.pluginTabs.set(entry.id, {
+    const definition: NavTabDefinition = {
       id: entry.id,
       source: 'plugin',
       pluginId: entry.pluginId,
@@ -100,9 +100,14 @@ export class NavRegistry {
       icon: entry.icon ?? Puzzle,
       canHide: entry.canHide ?? true,
       render: entry.render,
-    });
+    };
+    this.pluginTabs.set(entry.id, definition);
     this.emit();
-    return () => this.unregisterPluginTab(entry.id);
+    return () => {
+      if (this.pluginTabs.get(entry.id) === definition) {
+        this.unregisterPluginTab(entry.id);
+      }
+    };
   }
 
   /** Removes a previously registered plugin tab. */

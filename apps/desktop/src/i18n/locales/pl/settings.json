@@ -20,6 +20,7 @@
     "requiredBadge": "Wymagana",
     "visibleLabel": "Widoczna",
     "hiddenLabel": "Ukryta",
+    "toggleTabVisibility": "Przełącz widoczność zakładki {{label}}",
     "savedNotice": "Układ menu zapisany w SQLite."
   }
 }

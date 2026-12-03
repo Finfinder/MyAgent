@@ -98,8 +98,10 @@ export function SidebarPreferencesCard({
                 <button
                   type="button"
                   disabled={isDisabled}
+                  aria-label={t('settings:sidebar.toggleTabVisibility', { label })}
+                  aria-pressed={!isHidden}
                   onClick={() => void handleToggle(tab)}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                     isHidden
                       ? 'border border-zinc-700 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
                       : 'border border-indigo-500/40 bg-indigo-950/50 text-indigo-300 hover:bg-indigo-900/50'
