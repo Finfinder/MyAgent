@@ -29,3 +29,6 @@ argon2 = "0.5"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 zeroize = "1.8"
 uuid = { version = "1", features = ["v4"] }
+aho-corasick = "1"
+regex = "1"
+base64 = "0.22"

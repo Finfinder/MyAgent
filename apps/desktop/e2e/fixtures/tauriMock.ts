@@ -11,6 +11,16 @@ export interface MockVaultEntryRecord {
   secrets: Record<string, string>;
 }
 
+export interface MockAuditLogRecord {
+  id: number;
+  actor: string;
+  action: string;
+  target: string | null;
+  status: string;
+  details: string | null;
+  createdAt: string;
+}
+
 export interface MockTauriState {
   preferences: {
     uiLanguage: 'pl' | 'en';
@@ -34,6 +44,7 @@ export interface MockTauriState {
     nextEntryId: number;
     entries: MockVaultEntryRecord[];
   };
+  auditLogs: MockAuditLogRecord[];
   invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }>;
 }
 
@@ -89,6 +100,7 @@ export async function installTauriMock(
         nextEntryId: 1,
         entries: [],
       },
+      auditLogs: [],
       invokedCommands: [],
     };
 
@@ -120,6 +132,25 @@ export async function installTauriMock(
       entryCount: state.vault.entries.length,
       windowsHelloAvailable: state.vault.windowsHelloAvailable,
     });
+
+    const appendAudit = (
+      actor: string,
+      action: string,
+      target: string | null,
+      status: string,
+      details: string | null,
+    ) => {
+      const nextId = state.auditLogs.length > 0 ? state.auditLogs[0].id + 1 : 1;
+      state.auditLogs.unshift({
+        id: nextId,
+        actor,
+        action,
+        target,
+        status,
+        details,
+        createdAt: '2026-12-03 15:00:00',
+      });
+    };
 
     const invoke = async (cmd: string, args: Record<string, unknown> = {}): Promise<unknown> => {
       state.invokedCommands.push({ cmd, args: structuredClone(args) });
@@ -241,6 +272,7 @@ export async function installTauriMock(
             secrets: structuredClone(input.secrets),
           };
           state.vault.entries.unshift(record);
+          appendAudit('user', 'vault.create', record.handle, 'ok', record.entryType);
           saveState(state);
           return {
             id: record.id,
@@ -263,12 +295,14 @@ export async function installTauriMock(
             throw new Error(`Vault entry not found: ${id}`);
           }
           state.vault.entries.splice(idx, 1);
+          appendAudit('user', 'vault.delete', `vault://${id}`, 'ok', null);
           saveState(state);
           return null;
         }
 
         case 'lock_vault':
           state.vault.locked = true;
+          appendAudit('user', 'vault.lock', null, 'ok', null);
           saveState(state);
           return makeVaultStatus();
 
@@ -276,14 +310,72 @@ export async function installTauriMock(
           if (state.vault.protectionMode === 'master_password') {
             const password = args.masterPassword as string | null;
             if (!password || password !== state.vault.masterPassword) {
+              appendAudit('user', 'vault.unlock', null, 'denied', 'invalid_master_password');
+              saveState(state);
               throw new Error(
                 'Authentication failed: invalid master password or verification rejected',
               );
             }
           }
           state.vault.locked = false;
+          appendAudit('user', 'vault.unlock', null, 'ok', state.vault.protectionMode);
           saveState(state);
           return makeVaultStatus();
+        }
+
+        case 'list_audit_logs': {
+          const limit =
+            typeof args.limit === 'number' ? Math.max(1, Math.min(500, args.limit)) : 50;
+          return structuredClone(state.auditLogs.slice(0, limit));
+        }
+
+        case 'scrub_text': {
+          const rawText = String(args.text ?? '');
+          const channel = String(args.channel ?? 'llm_prompt');
+          let scrubbed = rawText;
+          let redactionCount = 0;
+          const categories = new Set<string>();
+          const handles = new Set<string>();
+
+          if (!state.vault.locked) {
+            for (const entry of state.vault.entries) {
+              for (const [field, value] of Object.entries(entry.secrets)) {
+                if (field === 'username' || value.length < 4) continue;
+                if (scrubbed.includes(value)) {
+                  const parts = scrubbed.split(value);
+                  redactionCount += parts.length - 1;
+                  scrubbed = parts.join(`[REDACTED:${entry.handle}]`);
+                  categories.add('vault_secret');
+                  handles.add(entry.handle);
+                }
+              }
+            }
+          }
+
+          const openaiRe = /\bsk-(?:proj-|svcacct-|live-)?[A-Za-z0-9_-]{20,}\b/g;
+          scrubbed = scrubbed.replace(openaiRe, () => {
+            redactionCount += 1;
+            categories.add('openai_key');
+            return '[REDACTED:openai_key]';
+          });
+
+          if (redactionCount > 0) {
+            appendAudit(
+              'user',
+              'scrubber.redact',
+              channel,
+              'ok',
+              `count=${redactionCount};categories=${Array.from(categories).sort().join(',')}`,
+            );
+            saveState(state);
+          }
+
+          return {
+            scrubbedText: scrubbed,
+            redactionCount,
+            matchedCategories: Array.from(categories).sort(),
+            matchedVaultHandles: Array.from(handles).sort(),
+          };
         }
 
         case 'set_vault_master_password': {

@@ -30,6 +30,7 @@ import { AppearanceSettingsCard } from './components/settings/AppearanceSettings
 import { CredentialVaultCard } from './components/settings/CredentialVaultCard';
 import { HardwareSettingsCard } from './components/settings/HardwareSettingsCard';
 import { LanguageSettingsCard } from './components/settings/LanguageSettingsCard';
+import { SecurityAuditCard } from './components/settings/SecurityAuditCard';
 import { SidebarPreferencesCard } from './components/settings/SidebarPreferencesCard';
 
 interface BootstrapInfo {
@@ -94,6 +95,7 @@ export function App() {
 
   const [activeTabId, setActiveTabId] = useState<string>('settings');
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
+  const [auditRefreshSignal, setAuditRefreshSignal] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [registryVersion, setRegistryVersion] = useState(0);
   const [hydrated, setHydrated] = useState(() => !isTauriRuntime());
@@ -548,7 +550,12 @@ export function App() {
               />
             )}
 
-            {settingsSection === 'security' && <CredentialVaultCard />}
+            {settingsSection === 'security' && (
+              <div className="space-y-5">
+                <CredentialVaultCard onVaultMutated={() => setAuditRefreshSignal((v) => v + 1)} />
+                <SecurityAuditCard refreshSignal={auditRefreshSignal} />
+              </div>
+            )}
 
             {settingsSection === 'diagnostics' && (
               <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-950/70">

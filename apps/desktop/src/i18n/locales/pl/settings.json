@@ -126,5 +126,17 @@
       "clientSecret": "Client Secret (opcjonalnie)",
       "totpSeed": "Klucz 2FA TOTP (opcjonalnie)"
     }
+  },
+  "securityAudit": {
+    "sectionTitle": "Polityka Zero-Secret i Secret Scrubber",
+    "sectionDescription": "Modele LLM otrzymują wyłącznie uchwyty vault://<id>. Secret Scrubber (Aho-Corasick + regex) automatycznie maskuje sekrety ze strumieni terminala, odpowiedzi HTTP, przeglądarki i logów przed wejściem do kontekstu LLM.",
+    "policyActiveBadge": "Zero-Secret Aktywne",
+    "scrubberTestLabel": "Przetestuj redakcję sekretów (podgląd na żywo)",
+    "scrubberTestPlaceholder": "Wklej przykładowy log lub prompt z sekretem...",
+    "scrubberTestButton": "Sprawdź redakcję",
+    "redactionsSummary": "Zredagowano elementów: {{count}}",
+    "auditLogTitle": "Niezmienny dziennik audytu SQLite (audit_logs)",
+    "refreshButton": "Odśwież",
+    "emptyAuditLogs": "Brak zarejestrowanych zdarzeń bezpieczeństwa."
   }
 }

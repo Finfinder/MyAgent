@@ -126,5 +126,17 @@
       "clientSecret": "Client Secret (optional)",
       "totpSeed": "2FA TOTP Seed (optional)"
     }
+  },
+  "securityAudit": {
+    "sectionTitle": "Zero-Secret Policy & Secret Scrubber",
+    "sectionDescription": "LLMs only ever receive opaque vault://<id> handles. The Secret Scrubber (Aho-Corasick + regex) automatically masks secrets from terminal streams, HTTP responses, browser outputs, and logs before they enter LLM context.",
+    "policyActiveBadge": "Zero-Secret Active",
+    "scrubberTestLabel": "Test secret redaction (live preview)",
+    "scrubberTestPlaceholder": "Paste a sample log or prompt containing a secret...",
+    "scrubberTestButton": "Test redaction",
+    "redactionsSummary": "Redacted items: {{count}}",
+    "auditLogTitle": "Immutable SQLite Audit Log (audit_logs)",
+    "refreshButton": "Refresh",
+    "emptyAuditLogs": "No security audit events recorded yet."
   }
 }

@@ -200,3 +200,41 @@ export const VaultStatusSchema = z.object({
   windowsHelloAvailable: z.boolean(),
 });
 export type VaultStatus = z.infer<typeof VaultStatusSchema>;
+
+/**
+ * Output channel inspected by the Secret Scrubber before text enters logs or LLM context.
+ */
+export const ScrubChannelSchema = z.enum([
+  'terminal_stream',
+  'browser_output',
+  'http_response',
+  'tool_result',
+  'llm_prompt',
+  'log_output',
+]);
+export type ScrubChannel = z.infer<typeof ScrubChannelSchema>;
+
+/**
+ * Non-secret redaction summary produced by the Secret Scrubber.
+ */
+export const ScrubResultSchema = z.object({
+  scrubbedText: z.string(),
+  redactionCount: z.number().int().nonnegative(),
+  matchedCategories: z.array(z.string()),
+  matchedVaultHandles: z.array(z.string().startsWith('vault://')),
+});
+export type ScrubResult = z.infer<typeof ScrubResultSchema>;
+
+/**
+ * Immutable security audit log record stored in SQLite `audit_logs`.
+ */
+export const AuditLogEntrySchema = z.object({
+  id: z.number().int().positive(),
+  actor: z.string().min(1),
+  action: z.string().min(1),
+  target: z.string().nullable(),
+  status: z.string().min(1),
+  details: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type AuditLogEntry = z.infer<typeof AuditLogEntrySchema>;

@@ -1134,7 +1134,6 @@ impl CredentialVault {
 
     /// Trusted internal resolution of a `vault://<id>` entry for native connectors (Phase 2 #7+).
     /// Always logs access to `audit_logs` and never exposes secrets to LLM prompts.
-    #[allow(dead_code)]
     pub fn resolve_secret_map(
         &self,
         conn: &Connection,
@@ -1185,6 +1184,123 @@ impl CredentialVault {
             Some(&entry_type),
         )?;
         Ok(secrets)
+    }
+
+    /// Trusted single-field resolution for `vault://<id>` or `vault://<id>#<field>`.
+    /// Always records access in SQLite `audit_logs` and returns a `Zeroizing<String>`.
+    pub fn resolve_secret_field(
+        &self,
+        conn: &Connection,
+        id: &str,
+        field: Option<&str>,
+        actor: &str,
+    ) -> Result<Zeroizing<String>, VaultError> {
+        const PRIMARY_FIELD_PRIORITY: &[&str] = &[
+            "apiKey",
+            "accessToken",
+            "password",
+            "clientSecret",
+            "refreshToken",
+            "totpSeed",
+        ];
+
+        let mut secrets = self.resolve_secret_map(conn, id, actor)?;
+        let selected_key = match field {
+            Some(explicit) => {
+                if secrets.contains_key(explicit) {
+                    explicit.to_string()
+                } else {
+                    let handle = format!("vault://{id}#{explicit}");
+                    let _ = db::record_audit_log(
+                        conn,
+                        actor,
+                        "vault.resolve",
+                        Some(&handle),
+                        "not_found",
+                        Some("missing_field"),
+                    );
+                    return Err(VaultError::InvalidInput(format!(
+                        "secret field '{explicit}' not found in vault://{id}"
+                    )));
+                }
+            }
+            None => {
+                if let Some(found) = PRIMARY_FIELD_PRIORITY
+                    .iter()
+                    .find(|key| secrets.contains_key(**key))
+                {
+                    (*found).to_string()
+                } else if secrets.len() == 1 {
+                    secrets.keys().next().cloned().unwrap_or_default()
+                } else {
+                    return Err(VaultError::InvalidInput(format!(
+                        "ambiguous secret field for vault://{id}; specify vault://{id}#<field>"
+                    )));
+                }
+            }
+        };
+
+        let value = secrets
+            .remove(&selected_key)
+            .ok_or_else(|| VaultError::NotFound(id.to_string()))?;
+        // Wipe remaining decrypted strings before dropping the map.
+        for (_, remaining) in secrets {
+            drop(Zeroizing::new(remaining));
+        }
+        Ok(Zeroizing::new(value))
+    }
+
+    /// Exports `(vault://<id>, secret_value)` pairs for sensitive fields solely to build
+    /// the in-memory Aho-Corasick Secret Scrubber while the vault is unlocked.
+    /// Returns an empty list when the vault is locked so no plaintext stays in RAM.
+    pub fn export_scrubber_entries(
+        &self,
+        conn: &Connection,
+    ) -> Result<Vec<(String, Zeroizing<String>)>, VaultError> {
+        let mek = match self.current_mek_copy() {
+            Ok(key) => key,
+            Err(VaultError::Locked) => return Ok(Vec::new()),
+            Err(err) => return Err(err),
+        };
+
+        let mut stmt =
+            conn.prepare("SELECT id, entry_type, nonce, ciphertext FROM vault_entries")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+            ))
+        })?;
+
+        let mut exported = Vec::new();
+        for row in rows {
+            let (id, entry_type, nonce, ciphertext) = row?;
+            let aad = build_entry_aad(&id, &entry_type);
+            let plaintext = match decrypt_bytes(&mek, &nonce, &ciphertext, aad.as_bytes()) {
+                Ok(bytes) => bytes,
+                Err(_) => continue,
+            };
+            let secrets: BTreeMap<String, String> = match serde_json::from_slice(&plaintext) {
+                Ok(map) => map,
+                Err(_) => continue,
+            };
+            let handle = format!("vault://{id}");
+            for (field, value) in secrets {
+                // Skip non-sensitive identifiers like usernames to avoid false-positive redactions.
+                if field == "username" {
+                    continue;
+                }
+                if value.len() >= 4 {
+                    exported.push((handle.clone(), Zeroizing::new(value)));
+                } else {
+                    drop(Zeroizing::new(value));
+                }
+            }
+        }
+
+        Ok(exported)
     }
 
     fn current_mek_copy(&self) -> Result<Zeroizing<[u8; 32]>, VaultError> {

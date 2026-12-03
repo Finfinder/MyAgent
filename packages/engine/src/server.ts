@@ -1,7 +1,13 @@
 import crypto from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { EngineHealthSchema, RpcRequestSchema, type RpcResponse } from '@myagent/shared';
+import {
+  EngineHealthSchema,
+  RpcRequestSchema,
+  ScrubChannelSchema,
+  type RpcResponse,
+} from '@myagent/shared';
+import { enforceZeroSecretPrompt, scrubText } from './scrubber.js';
 
 export interface EngineServerOptions {
   host?: string;
@@ -83,6 +89,31 @@ export async function startEngineServer(
       case 'system.shutdown':
         setImmediate(onShutdownRequested);
         return { shuttingDown: true };
+      case 'security.scrubOutput': {
+        const text = typeof params?.text === 'string' ? params.text : null;
+        const channelRaw = typeof params?.channel === 'string' ? params.channel : 'tool_result';
+        if (text === null) {
+          throw Object.assign(new Error('Invalid params: text (string) is required'), {
+            rpcCode: -32602,
+          });
+        }
+        const parsedChannel = ScrubChannelSchema.safeParse(channelRaw);
+        if (!parsedChannel.success) {
+          throw Object.assign(new Error(`Invalid params: unsupported channel '${channelRaw}'`), {
+            rpcCode: -32602,
+          });
+        }
+        return scrubText(text, parsedChannel.data);
+      }
+      case 'security.validatePrompt': {
+        const prompt = typeof params?.prompt === 'string' ? params.prompt : null;
+        if (prompt === null) {
+          throw Object.assign(new Error('Invalid params: prompt (string) is required'), {
+            rpcCode: -32602,
+          });
+        }
+        return enforceZeroSecretPrompt(prompt);
+      }
       default:
         throw Object.assign(new Error(`Method not found: ${method}`), { rpcCode: -32601 });
     }
