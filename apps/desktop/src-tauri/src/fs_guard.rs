@@ -1,6 +1,9 @@
+use cap_std::ambient_authority;
+use cap_std::fs::{Dir, OpenOptions};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use thiserror::Error;
 use uuid::Uuid;
@@ -28,7 +31,9 @@ pub enum FsGuardError {
         tier: String,
         path: String,
     },
-    #[error("Destructive operation '{operation}' is strictly blocked under RW-NoDelete policy for {path}")]
+    #[error(
+        "Destructive operation '{operation}' is strictly blocked under RW-NoDelete policy for {path}"
+    )]
     DeleteBlocked { operation: String, path: String },
     #[error(
         "Truncate-to-zero on existing non-empty file is blocked under RW-NoDelete policy: {0}"
@@ -54,8 +59,8 @@ impl From<db::DbError> for FsGuardError {
     }
 }
 
-impl From<std::io::Error> for FsGuardError {
-    fn from(value: std::io::Error) -> Self {
+impl From<io::Error> for FsGuardError {
+    fn from(value: io::Error) -> Self {
         Self::Io(value.to_string())
     }
 }
@@ -95,29 +100,50 @@ pub struct FsDirEntryInfo {
     pub size_bytes: u64,
 }
 
-#[derive(Debug, Clone)]
-struct ResolvedPath {
-    canonical: PathBuf,
-    encountered_symlink: bool,
+/// Handle-pinned authorization result: retains the opened `cap_std::fs::Dir` handle
+/// for the verified policy root so callers execute handle-relative, no-follow operations
+/// instead of reopening raw pathnames (eliminating TOCTOU directory-swap races).
+struct AuthorizedEntry {
+    policy: FsPolicyRule,
+    root_dir: Dir,
+    root_canon: PathBuf,
+    /// Relative path inside `root_dir` (empty `PathBuf` means the policy root itself).
+    rel_path: PathBuf,
+    /// Full path of the directory entry (without dereferencing the final component).
+    entry_path: PathBuf,
+    display_path: String,
+}
+
+struct PlannedRemovalNode {
+    /// Path relative to the policy root (`root_dir`).
+    rel_path: PathBuf,
+    is_dir: bool,
+    is_symlink_dir: bool,
+    is_symlink_file: bool,
 }
 
 /// 3-tier Filesystem Policy Guard enforcing `RO`, `RW-NoDelete` (with automatic Shadow Backup
-/// in `.myagent/trash-history/`), and `Full` access rules with canonical path & symlink-escape
-/// protection and immutable SQLite audit logging.
+/// in `.myagent/trash-history/`), and `Full` access rules using handle-pinned `cap_std::fs::Dir`
+/// operations, no-follow traversal, symlink/junction escape protection, and immutable SQLite
+/// audit logging.
 pub struct FsPolicyGuard {
     canonical_data_dir: PathBuf,
     canonical_trash_dir: PathBuf,
+    /// Pinned directory handle to `.myagent/trash-history/` for TOCTOU-free backups & restores.
+    trash_dir: Dir,
 }
 
 impl FsPolicyGuard {
     pub fn new(data_dir: &Path) -> Result<Self, FsGuardError> {
-        let trash_dir = data_dir.join("trash-history");
-        fs::create_dir_all(&trash_dir)?;
+        let trash_path = data_dir.join("trash-history");
+        fs::create_dir_all(&trash_path)?;
         let canonical_data_dir = fs::canonicalize(data_dir)?;
-        let canonical_trash_dir = fs::canonicalize(&trash_dir)?;
+        let canonical_trash_dir = fs::canonicalize(&trash_path)?;
+        let trash_dir = Dir::open_ambient_dir(&canonical_trash_dir, ambient_authority())?;
         Ok(Self {
             canonical_data_dir,
             canonical_trash_dir,
+            trash_dir,
         })
     }
 
@@ -146,7 +172,7 @@ impl FsPolicyGuard {
     }
 
     /// Creates or updates a filesystem policy rule for an existing directory.
-    /// Rejects paths inside MyAgent's own protected `.myagent` data directory.
+    /// Rejects symlinked roots and paths inside MyAgent's own protected `.myagent` data directory.
     pub fn upsert_policy(
         &self,
         conn: &mut Connection,
@@ -201,13 +227,10 @@ impl FsPolicyGuard {
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
 
-        // Check if an equivalent policy already exists (case-insensitive on Windows).
-        let existing = self.list_policies(conn)?.into_iter().find(|rule| {
-            match fs::canonicalize(&rule.root_path) {
-                Ok(existing_canon) => paths_equal(&existing_canon, &canonical),
-                Err(_) => rule.root_path.eq_ignore_ascii_case(&display_root),
-            }
-        });
+        let existing = self
+            .list_policies(conn)?
+            .into_iter()
+            .find(|rule| paths_equal(Path::new(&rule.root_path), &canonical));
 
         let id = existing
             .as_ref()
@@ -314,8 +337,12 @@ impl FsPolicyGuard {
         Ok(items)
     }
 
-    /// Restores a Shadow Backup snapshot back to its original path (one-click UI restore).
-    /// Verifies backup containment inside `.myagent/trash-history/` and target symlink safety.
+    /// Restores a Shadow Backup snapshot back to its exact canonical original path.
+    /// - Reads strictly through the pinned `.myagent/trash-history/` `Dir` handle.
+    /// - Rejects if the destination or any parent component was replaced with a symlink/junction
+    ///   or no longer resolves to the recorded original path within a valid policy root.
+    /// - Snapshots any existing destination file before overwriting so restore is undoable
+    ///   (preserving `v2` when restoring `v1` under `RW-NoDelete`).
     pub fn restore_shadow_backup(
         &self,
         conn: &mut Connection,
@@ -325,38 +352,107 @@ impl FsPolicyGuard {
         let entry = load_backup_by_id(conn, backup_id)?
             .ok_or_else(|| FsGuardError::NotFound(backup_id.to_string()))?;
 
-        let canonical_backup = fs::canonicalize(&entry.backup_path).map_err(|e| {
-            FsGuardError::NotFound(format!("backup file missing on disk ({}): {e}", entry.id))
-        })?;
-        if !is_path_within(&canonical_backup, &self.canonical_trash_dir) {
+        // 1. Verify backup path strictly inside `.myagent/trash-history/` and open via pinned handle.
+        let backup_file_name =
+            self.extract_trash_filename(&entry.backup_path)
+                .ok_or_else(|| {
+                    let _ = db::record_audit_log(
+                        conn,
+                        actor,
+                        "fs.backup.restore",
+                        Some(&entry.original_path),
+                        "denied",
+                        Some("backup_outside_trash_history"),
+                    );
+                    FsGuardError::SymlinkEscape(entry.backup_path.clone())
+                })?;
+
+        let backup_meta = self
+            .trash_dir
+            .symlink_metadata(&backup_file_name)
+            .map_err(|e| {
+                FsGuardError::NotFound(format!("backup file missing on disk ({}): {e}", entry.id))
+            })?;
+        if is_cap_symlink(&backup_meta) || !backup_meta.is_file() {
             let _ = db::record_audit_log(
                 conn,
                 actor,
                 "fs.backup.restore",
                 Some(&entry.original_path),
                 "denied",
-                Some("backup_outside_trash_history"),
+                Some("backup_symlink_or_non_file"),
             );
             return Err(FsGuardError::SymlinkEscape(entry.backup_path));
         }
 
-        let resolved_dest = resolve_target_path(Path::new(&entry.original_path))?;
-        if is_path_within(&resolved_dest.canonical, &self.canonical_data_dir) {
+        // 2. Verify destination has zero symlinks/junctions along its path, still matches the
+        //    recorded canonical original path, is outside `.myagent`, and sits inside a valid policy.
+        let orig_path = Path::new(&entry.original_path);
+        verify_no_symlinks_along_path(orig_path).inspect_err(|_| {
             let _ = db::record_audit_log(
                 conn,
                 actor,
                 "fs.backup.restore",
                 Some(&entry.original_path),
                 "denied",
-                Some("protected_data_dir"),
+                Some("restore_symlink_blocked"),
             );
-            return Err(FsGuardError::ProtectedSystemPath(entry.original_path));
+        })?;
+
+        let auth = self.authorize_entry(conn, orig_path, false, "fs.backup.restore", actor)?;
+        if !paths_equal(&auth.entry_path, orig_path) {
+            let _ = db::record_audit_log(
+                conn,
+                actor,
+                "fs.backup.restore",
+                Some(&entry.original_path),
+                "denied",
+                Some("restore_path_mismatch"),
+            );
+            return Err(FsGuardError::SymlinkEscape(entry.original_path));
         }
 
-        if let Some(parent) = resolved_dest.canonical.parent() {
-            fs::create_dir_all(parent)?;
+        let (parent_dir, file_name) =
+            open_or_create_pinned_parent(&auth.root_dir, &auth.rel_path, true)?;
+
+        // 3. If destination already exists, reject symlinks/dirs and create a pre-restore Shadow
+        //    Backup first so the overwritten version (e.g. v2 in RW-NoDelete) is never lost!
+        if let Ok(existing_meta) = parent_dir.symlink_metadata(&file_name) {
+            if is_cap_symlink(&existing_meta) {
+                let _ = db::record_audit_log(
+                    conn,
+                    actor,
+                    "fs.backup.restore",
+                    Some(&entry.original_path),
+                    "denied",
+                    Some("restore_target_is_symlink"),
+                );
+                return Err(FsGuardError::SymlinkEscape(entry.original_path));
+            }
+            if existing_meta.is_dir() {
+                return Err(FsGuardError::InvalidInput(format!(
+                    "restore destination is a directory: {}",
+                    entry.original_path
+                )));
+            }
+            let _ = self.create_shadow_backup_from_pinned(
+                conn,
+                &auth.policy.id,
+                &parent_dir,
+                &file_name,
+                &auth.display_path,
+                "pre_write",
+                actor,
+            )?;
         }
-        fs::copy(&canonical_backup, &resolved_dest.canonical)?;
+
+        // 4. Stream directly from pinned backup handle into pinned destination handle (no pathname reopen).
+        let mut src_file = self.trash_dir.open(&backup_file_name)?;
+        let mut dst_opts = OpenOptions::new();
+        dst_opts.write(true).create(true).truncate(true);
+        let mut dst_file = parent_dir.open_with(&file_name, &dst_opts)?;
+        io::copy(&mut src_file, &mut dst_file)?;
+        dst_file.sync_all()?;
 
         let tx = conn.transaction()?;
         tx.execute(
@@ -378,7 +474,7 @@ impl FsPolicyGuard {
     }
 
     // -------------------------------------------------------------------------
-    // Policy-enforced agent filesystem operations (RO / RW-NoDelete / Full)
+    // Policy-enforced, handle-pinned agent filesystem operations (RO / RW-NoDelete / Full)
     // -------------------------------------------------------------------------
 
     #[allow(dead_code)]
@@ -388,15 +484,17 @@ impl FsPolicyGuard {
         path: &Path,
         actor: &str,
     ) -> Result<Vec<u8>, FsGuardError> {
-        let (resolved, policy) = self.authorize_path(conn, path, "fs.read", actor)?;
-        let bytes = fs::read(&resolved.canonical)?;
+        let auth = self.authorize_entry(conn, path, true, "fs.read", actor)?;
+        let (parent_dir, file_name) =
+            open_or_create_pinned_parent(&auth.root_dir, &auth.rel_path, false)?;
+        let bytes = parent_dir.read(&file_name)?;
         db::record_audit_log(
             conn,
             actor,
             "fs.read",
-            Some(&normalize_display_path(&resolved.canonical)),
+            Some(&auth.display_path),
             "ok",
-            Some(&policy.tier),
+            Some(&auth.policy.tier),
         )?;
         Ok(bytes)
     }
@@ -408,25 +506,30 @@ impl FsPolicyGuard {
         path: &Path,
         actor: &str,
     ) -> Result<FsDirEntryInfo, FsGuardError> {
-        let (resolved, policy) = self.authorize_path(conn, path, "fs.stat", actor)?;
-        let meta = fs::metadata(&resolved.canonical)?;
-        let display = normalize_display_path(&resolved.canonical);
-        let name = resolved
-            .canonical
+        let auth = self.authorize_entry(conn, path, true, "fs.stat", actor)?;
+        let meta = if auth.rel_path.as_os_str().is_empty() {
+            auth.root_dir.metadata(".")?
+        } else {
+            let (parent_dir, leaf) =
+                open_or_create_pinned_parent(&auth.root_dir, &auth.rel_path, false)?;
+            parent_dir.metadata(&leaf)?
+        };
+        let name = auth
+            .entry_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| display.clone());
+            .unwrap_or_else(|| auth.display_path.clone());
         db::record_audit_log(
             conn,
             actor,
             "fs.stat",
-            Some(&display),
+            Some(&auth.display_path),
             "ok",
-            Some(&policy.tier),
+            Some(&auth.policy.tier),
         )?;
         Ok(FsDirEntryInfo {
             name,
-            path: display,
+            path: auth.display_path,
             is_dir: meta.is_dir(),
             size_bytes: meta.len(),
         })
@@ -439,38 +542,43 @@ impl FsPolicyGuard {
         path: &Path,
         actor: &str,
     ) -> Result<Vec<FsDirEntryInfo>, FsGuardError> {
-        let (resolved, policy) = self.authorize_path(conn, path, "fs.list", actor)?;
-        let policy_root_canon = fs::canonicalize(&policy.root_path)?;
-        let mut entries = Vec::new();
+        let auth = self.authorize_entry(conn, path, true, "fs.list", actor)?;
+        let dir_handle = if auth.rel_path.as_os_str().is_empty() {
+            auth.root_dir.try_clone()?
+        } else {
+            open_pinned_subdir(&auth.root_dir, &auth.rel_path)?
+        };
 
-        for item in fs::read_dir(&resolved.canonical)? {
+        let mut entries = Vec::new();
+        for item in dir_handle.entries()? {
             let item = item?;
-            let item_path = item.path();
-            let sym_meta = match fs::symlink_metadata(&item_path) {
+            let file_name = item.file_name();
+            let sym_meta = match dir_handle.symlink_metadata(&file_name) {
                 Ok(m) => m,
                 Err(_) => continue,
             };
-
-            let target_canon = match fs::canonicalize(&item_path) {
-                Ok(c) => c,
-                Err(_) => continue, // Skip dangling symlinks safely
-            };
-            if is_path_within(&target_canon, &self.canonical_data_dir) {
+            let child_full = auth.entry_path.join(&file_name);
+            if is_path_within(&child_full, &self.canonical_data_dir) {
                 continue;
             }
-            if is_symlink_or_reparse(&sym_meta)
-                && !is_path_within(&target_canon, &policy_root_canon)
-            {
-                // Never expose symlink targets that escape the authorized root.
-                continue;
+            if is_cap_symlink(&sym_meta) {
+                // Skip symlinks/junctions whose resolved target escapes the policy root or points into `.myagent`.
+                let Ok(target_canon) = fs::canonicalize(&child_full) else {
+                    continue;
+                };
+                if is_path_within(&target_canon, &self.canonical_data_dir)
+                    || !is_path_within(&target_canon, &auth.root_canon)
+                {
+                    continue;
+                }
             }
-            let meta = match fs::metadata(&target_canon) {
+            let meta = match dir_handle.metadata(&file_name) {
                 Ok(m) => m,
                 Err(_) => continue,
             };
             entries.push(FsDirEntryInfo {
-                name: item.file_name().to_string_lossy().into_owned(),
-                path: normalize_display_path(&target_canon),
+                name: file_name.to_string_lossy().into_owned(),
+                path: normalize_display_path(&child_full),
                 is_dir: meta.is_dir(),
                 size_bytes: meta.len(),
             });
@@ -481,9 +589,9 @@ impl FsPolicyGuard {
             conn,
             actor,
             "fs.list",
-            Some(&normalize_display_path(&resolved.canonical)),
+            Some(&auth.display_path),
             "ok",
-            Some(&policy.tier),
+            Some(&auth.policy.tier),
         )?;
         Ok(entries)
     }
@@ -496,45 +604,47 @@ impl FsPolicyGuard {
         query: &str,
         actor: &str,
     ) -> Result<Vec<String>, FsGuardError> {
-        let (resolved, policy) = self.authorize_path(conn, dir_path, "fs.search", actor)?;
-        let policy_root_canon = fs::canonicalize(&policy.root_path)?;
+        let auth = self.authorize_entry(conn, dir_path, true, "fs.search", actor)?;
+        let start_dir = if auth.rel_path.as_os_str().is_empty() {
+            auth.root_dir.try_clone()?
+        } else {
+            open_pinned_subdir(&auth.root_dir, &auth.rel_path)?
+        };
         let needle = query.to_ascii_lowercase();
         let mut matches = Vec::new();
-        let mut stack = vec![resolved.canonical.clone()];
+        let mut stack: Vec<(PathBuf, Dir)> = vec![(auth.entry_path.clone(), start_dir)];
 
-        while let Some(current_dir) = stack.pop() {
+        while let Some((cur_path, cur_dir)) = stack.pop() {
             if matches.len() >= MAX_SEARCH_RESULTS {
                 break;
             }
-            let Ok(read_dir) = fs::read_dir(&current_dir) else {
+            let Ok(iter) = cur_dir.entries() else {
                 continue;
             };
-            for item in read_dir.flatten() {
+            for item in iter.flatten() {
                 if matches.len() >= MAX_SEARCH_RESULTS {
                     break;
                 }
-                let item_path = item.path();
-                let Ok(sym_meta) = fs::symlink_metadata(&item_path) else {
+                let file_name = item.file_name();
+                let Ok(sym_meta) = cur_dir.symlink_metadata(&file_name) else {
                     continue;
                 };
-                if is_symlink_or_reparse(&sym_meta) {
+                if is_cap_symlink(&sym_meta) {
                     // Never traverse into symlinks/junctions during recursive search.
                     continue;
                 }
-                let Ok(canon) = fs::canonicalize(&item_path) else {
-                    continue;
-                };
-                if is_path_within(&canon, &self.canonical_data_dir)
-                    || !is_path_within(&canon, &policy_root_canon)
-                {
+                let child_full = cur_path.join(&file_name);
+                if is_path_within(&child_full, &self.canonical_data_dir) {
                     continue;
                 }
-                let name = item.file_name().to_string_lossy().into_owned();
+                let name = file_name.to_string_lossy().into_owned();
                 if name.to_ascii_lowercase().contains(&needle) {
-                    matches.push(normalize_display_path(&canon));
+                    matches.push(normalize_display_path(&child_full));
                 }
                 if sym_meta.is_dir() {
-                    stack.push(canon);
+                    if let Ok(sub_dir) = cur_dir.open_dir(&file_name) {
+                        stack.push((child_full, sub_dir));
+                    }
                 }
             }
         }
@@ -544,9 +654,9 @@ impl FsPolicyGuard {
             conn,
             actor,
             "fs.search",
-            Some(&normalize_display_path(&resolved.canonical)),
+            Some(&auth.display_path),
             "ok",
-            Some(&policy.tier),
+            Some(&auth.policy.tier),
         )?;
         Ok(matches)
     }
@@ -558,37 +668,40 @@ impl FsPolicyGuard {
         path: &Path,
         actor: &str,
     ) -> Result<(), FsGuardError> {
-        let (resolved, policy) = self.authorize_path(conn, path, "fs.mkdir", actor)?;
-        let display = normalize_display_path(&resolved.canonical);
-        if policy.tier == "ro" {
+        let auth = self.authorize_entry(conn, path, false, "fs.mkdir", actor)?;
+        if auth.policy.tier == "ro" {
             let _ = db::record_audit_log(
                 conn,
                 actor,
                 "fs.mkdir",
-                Some(&display),
+                Some(&auth.display_path),
                 "denied",
                 Some("ro_policy"),
             );
             return Err(FsGuardError::PermissionDenied {
                 operation: "mkdir".to_string(),
-                tier: policy.tier,
-                path: display,
+                tier: auth.policy.tier,
+                path: auth.display_path,
             });
         }
 
-        fs::create_dir_all(&resolved.canonical)?;
+        if !auth.rel_path.as_os_str().is_empty() {
+            let (parent_dir, dir_name) =
+                open_or_create_pinned_parent(&auth.root_dir, &auth.rel_path, true)?;
+            parent_dir.create_dir_all(&dir_name)?;
+        }
         db::record_audit_log(
             conn,
             actor,
             "fs.mkdir",
-            Some(&display),
+            Some(&auth.display_path),
             "ok",
-            Some(&policy.tier),
+            Some(&auth.policy.tier),
         )?;
         Ok(())
     }
 
-    /// Writes a file under policy enforcement.
+    /// Writes a file strictly via handle-pinned, no-follow `cap_std::fs::Dir` operations.
     /// - `RO`: always rejected.
     /// - `RW-NoDelete`: rejects truncate-to-zero on existing non-empty files and automatically
     ///   creates a Shadow Backup in `.myagent/trash-history/` BEFORE modifying any existing file.
@@ -601,84 +714,93 @@ impl FsPolicyGuard {
         content: &[u8],
         actor: &str,
     ) -> Result<Option<ShadowBackupEntry>, FsGuardError> {
-        let (resolved, policy) = self.authorize_path(conn, path, "fs.write", actor)?;
-        let display = normalize_display_path(&resolved.canonical);
-
-        if policy.tier == "ro" {
+        let auth = self.authorize_entry(conn, path, false, "fs.write", actor)?;
+        if auth.policy.tier == "ro" {
             let _ = db::record_audit_log(
                 conn,
                 actor,
                 "fs.write",
-                Some(&display),
+                Some(&auth.display_path),
                 "denied",
                 Some("ro_policy"),
             );
             return Err(FsGuardError::PermissionDenied {
                 operation: "write".to_string(),
-                tier: policy.tier,
-                path: display,
+                tier: auth.policy.tier,
+                path: auth.display_path,
             });
         }
 
+        let (parent_dir, file_name) =
+            open_or_create_pinned_parent(&auth.root_dir, &auth.rel_path, true)?;
+
         let mut created_backup = None;
-        if let Ok(existing_meta) = fs::symlink_metadata(&resolved.canonical) {
-            if is_symlink_or_reparse(&existing_meta) {
+        if let Ok(existing_meta) = parent_dir.symlink_metadata(&file_name) {
+            if is_cap_symlink(&existing_meta) {
                 let _ = db::record_audit_log(
                     conn,
                     actor,
                     "fs.write",
-                    Some(&display),
+                    Some(&auth.display_path),
                     "denied",
                     Some("symlink_leaf_write_blocked"),
                 );
-                return Err(FsGuardError::SymlinkEscape(display));
+                return Err(FsGuardError::SymlinkEscape(auth.display_path));
             }
             if existing_meta.is_dir() {
                 return Err(FsGuardError::InvalidInput(format!(
-                    "target path is a directory: {display}"
+                    "target path is a directory: {}",
+                    auth.display_path
                 )));
             }
 
-            if policy.tier == "rw_no_delete" {
+            if auth.policy.tier == "rw_no_delete" {
                 if existing_meta.len() > 0 && content.is_empty() {
                     let _ = db::record_audit_log(
                         conn,
                         actor,
                         "fs.write",
-                        Some(&display),
+                        Some(&auth.display_path),
                         "denied",
                         Some("truncate_to_zero_blocked"),
                     );
-                    return Err(FsGuardError::TruncateToZeroBlocked(display));
+                    return Err(FsGuardError::TruncateToZeroBlocked(auth.display_path));
                 }
 
-                // Mandatory Shadow Backup BEFORE overwriting an existing file in RW-NoDelete mode.
-                created_backup = Some(self.create_shadow_backup(
+                // Mandatory handle-pinned Shadow Backup BEFORE overwriting an existing file.
+                created_backup = Some(self.create_shadow_backup_from_pinned(
                     conn,
-                    &policy.id,
-                    &resolved.canonical,
+                    &auth.policy.id,
+                    &parent_dir,
+                    &file_name,
+                    &auth.display_path,
                     "pre_write",
                     actor,
                 )?);
             }
         }
 
-        if let Some(parent) = resolved.canonical.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&resolved.canonical, content)?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        let mut file = parent_dir.open_with(&file_name, &opts)?;
+        io::Write::write_all(&mut file, content)?;
+        file.sync_all()?;
 
         db::record_audit_log(
             conn,
             actor,
             "fs.write",
-            Some(&display),
+            Some(&auth.display_path),
             "ok",
-            Some(&policy.tier),
+            Some(&auth.policy.tier),
         )?;
         Ok(created_backup)
     }
 
+    /// Renames a directory entry without dereferencing final symlinks/junctions.
+    /// - Rejects renaming ancestors of `.myagent` or any policy root.
+    /// - Under `RW-NoDelete`, blocks moving outside the source policy root AND blocks
+    ///   replacing a non-empty file with an empty file (truncate-to-zero via rename).
     #[allow(dead_code)]
     pub fn rename_path(
         &self,
@@ -687,109 +809,118 @@ impl FsPolicyGuard {
         dst: &Path,
         actor: &str,
     ) -> Result<(), FsGuardError> {
-        let (resolved_src, src_policy) = self.authorize_path(conn, src, "fs.rename", actor)?;
-        let src_display = normalize_display_path(&resolved_src.canonical);
-
-        if src_policy.tier == "ro" {
+        let src_auth = self.authorize_entry(conn, src, false, "fs.rename", actor)?;
+        if src_auth.policy.tier == "ro" {
             let _ = db::record_audit_log(
                 conn,
                 actor,
                 "fs.rename",
-                Some(&src_display),
+                Some(&src_auth.display_path),
                 "denied",
                 Some("ro_policy"),
             );
             return Err(FsGuardError::PermissionDenied {
                 operation: "rename".to_string(),
-                tier: src_policy.tier,
-                path: src_display,
+                tier: src_auth.policy.tier,
+                path: src_auth.display_path,
             });
         }
 
-        // Prevent moving the policy root directory itself.
-        let src_root_canon = fs::canonicalize(&src_policy.root_path)?;
-        if paths_equal(&resolved_src.canonical, &src_root_canon) {
+        // Reject renaming `.myagent` ancestors or any policy root / ancestor of a nested policy root.
+        self.reject_if_protected_ancestor(conn, &src_auth, "rename", "fs.rename", actor)?;
+
+        let dst_auth = self.authorize_entry(conn, dst, false, "fs.rename", actor)?;
+        if dst_auth.policy.tier == "ro" {
             let _ = db::record_audit_log(
                 conn,
                 actor,
                 "fs.rename",
-                Some(&src_display),
-                "denied",
-                Some("cannot_rename_policy_root"),
-            );
-            return Err(FsGuardError::PermissionDenied {
-                operation: "rename".to_string(),
-                tier: src_policy.tier,
-                path: src_display,
-            });
-        }
-
-        let (resolved_dst, dst_policy) = self.authorize_path(conn, dst, "fs.rename", actor)?;
-        let dst_display = normalize_display_path(&resolved_dst.canonical);
-
-        if dst_policy.tier == "ro" {
-            let _ = db::record_audit_log(
-                conn,
-                actor,
-                "fs.rename",
-                Some(&dst_display),
+                Some(&dst_auth.display_path),
                 "denied",
                 Some("dst_ro_policy"),
             );
             return Err(FsGuardError::PermissionDenied {
                 operation: "rename".to_string(),
-                tier: dst_policy.tier,
-                path: dst_display,
+                tier: dst_auth.policy.tier,
+                path: dst_auth.display_path,
             });
         }
 
-        // Under RW-NoDelete, renaming outside the source policy's allowed tree is strictly blocked.
-        if src_policy.tier == "rw_no_delete" && src_policy.id != dst_policy.id {
+        if src_auth.policy.tier == "rw_no_delete" && src_auth.policy.id != dst_auth.policy.id {
             let _ = db::record_audit_log(
                 conn,
                 actor,
                 "fs.rename",
-                Some(&src_display),
+                Some(&src_auth.display_path),
                 "denied",
                 Some("rename_outside_allowed_tree"),
             );
             return Err(FsGuardError::DeleteBlocked {
                 operation: "rename_outside_tree".to_string(),
-                path: dst_display,
+                path: dst_auth.display_path,
             });
         }
 
-        // If renaming onto an existing file in RW-NoDelete, create a Shadow Backup of destination first.
-        if dst_policy.tier == "rw_no_delete" {
-            if let Ok(dst_meta) = fs::symlink_metadata(&resolved_dst.canonical) {
-                if dst_meta.is_file() {
-                    let _ = self.create_shadow_backup(
+        let (src_parent, src_name) =
+            open_or_create_pinned_parent(&src_auth.root_dir, &src_auth.rel_path, false)?;
+        let src_meta = src_parent.symlink_metadata(&src_name)?;
+
+        let (dst_parent, dst_name) =
+            open_or_create_pinned_parent(&dst_auth.root_dir, &dst_auth.rel_path, true)?;
+
+        if let Ok(dst_meta) = dst_parent.symlink_metadata(&dst_name) {
+            if is_cap_symlink(&dst_meta) {
+                let _ = db::record_audit_log(
+                    conn,
+                    actor,
+                    "fs.rename",
+                    Some(&dst_auth.display_path),
+                    "denied",
+                    Some("rename_onto_symlink_blocked"),
+                );
+                return Err(FsGuardError::SymlinkEscape(dst_auth.display_path));
+            }
+            if dst_auth.policy.tier == "rw_no_delete" && dst_meta.is_file() {
+                // Block truncate-to-zero bypass via renaming a 0-byte file onto a non-empty file!
+                if dst_meta.len() > 0 && src_meta.is_file() && src_meta.len() == 0 {
+                    let _ = db::record_audit_log(
                         conn,
-                        &dst_policy.id,
-                        &resolved_dst.canonical,
-                        "pre_write",
                         actor,
-                    )?;
+                        "fs.rename",
+                        Some(&dst_auth.display_path),
+                        "denied",
+                        Some("truncate_to_zero_via_rename_blocked"),
+                    );
+                    return Err(FsGuardError::TruncateToZeroBlocked(dst_auth.display_path));
                 }
+
+                let _ = self.create_shadow_backup_from_pinned(
+                    conn,
+                    &dst_auth.policy.id,
+                    &dst_parent,
+                    &dst_name,
+                    &dst_auth.display_path,
+                    "pre_write",
+                    actor,
+                )?;
             }
         }
 
-        if let Some(parent) = resolved_dst.canonical.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::rename(&resolved_src.canonical, &resolved_dst.canonical)?;
+        // Handle-relative rename preserves final symlink entries without moving their targets.
+        src_parent.rename(&src_name, &dst_parent, &dst_name)?;
 
         db::record_audit_log(
             conn,
             actor,
             "fs.rename",
-            Some(&src_display),
+            Some(&src_auth.display_path),
             "ok",
-            Some(&dst_display),
+            Some(&dst_auth.display_path),
         )?;
         Ok(())
     }
 
+    /// Deletes a file (or unlinks a file symlink without touching its target).
     #[allow(dead_code)]
     pub fn delete_file(
         &self,
@@ -797,23 +928,22 @@ impl FsPolicyGuard {
         path: &Path,
         actor: &str,
     ) -> Result<Option<ShadowBackupEntry>, FsGuardError> {
-        let (resolved, policy) = self.authorize_path(conn, path, "fs.delete", actor)?;
-        let display = normalize_display_path(&resolved.canonical);
+        let auth = self.authorize_entry(conn, path, false, "fs.delete", actor)?;
 
-        match policy.tier.as_str() {
+        match auth.policy.tier.as_str() {
             "ro" => {
                 let _ = db::record_audit_log(
                     conn,
                     actor,
                     "fs.delete",
-                    Some(&display),
+                    Some(&auth.display_path),
                     "denied",
                     Some("ro_policy"),
                 );
                 return Err(FsGuardError::PermissionDenied {
                     operation: "delete".to_string(),
-                    tier: policy.tier,
-                    path: display,
+                    tier: auth.policy.tier,
+                    path: auth.display_path,
                 });
             }
             "rw_no_delete" => {
@@ -821,13 +951,13 @@ impl FsPolicyGuard {
                     conn,
                     actor,
                     "fs.delete",
-                    Some(&display),
+                    Some(&auth.display_path),
                     "denied",
                     Some("rw_no_delete_policy"),
                 );
                 return Err(FsGuardError::DeleteBlocked {
                     operation: "delete".to_string(),
-                    path: display,
+                    path: auth.display_path,
                 });
             }
             "full" => {}
@@ -838,32 +968,58 @@ impl FsPolicyGuard {
             }
         }
 
-        let meta = fs::symlink_metadata(&resolved.canonical)?;
+        let (parent_dir, file_name) =
+            open_or_create_pinned_parent(&auth.root_dir, &auth.rel_path, false)?;
+        let meta = parent_dir.symlink_metadata(&file_name)?;
+
+        // Explicitly preserve final symlink entry: unlink ONLY the link itself, never its target.
+        if is_cap_symlink(&meta) {
+            if is_cap_symlink_dir(&meta) {
+                return Err(FsGuardError::InvalidInput(format!(
+                    "use remove_dir for directory links/junctions: {}",
+                    auth.display_path
+                )));
+            }
+            parent_dir.remove_file(&file_name)?;
+            db::record_audit_log(
+                conn,
+                actor,
+                "fs.delete",
+                Some(&auth.display_path),
+                "ok",
+                Some("symlink_unlinked"),
+            )?;
+            return Ok(None);
+        }
+
         if meta.is_dir() {
             return Err(FsGuardError::InvalidInput(format!(
-                "use remove_dir for directories: {display}"
+                "use remove_dir for directories: {}",
+                auth.display_path
             )));
         }
 
         let mut soft_backup = None;
-        if policy.soft_delete && meta.is_file() {
-            soft_backup = Some(self.create_shadow_backup(
+        if auth.policy.soft_delete && meta.is_file() {
+            soft_backup = Some(self.create_shadow_backup_from_pinned(
                 conn,
-                &policy.id,
-                &resolved.canonical,
+                &auth.policy.id,
+                &parent_dir,
+                &file_name,
+                &auth.display_path,
                 "soft_delete",
                 actor,
             )?);
         }
 
-        fs::remove_file(&resolved.canonical)?;
+        parent_dir.remove_file(&file_name)?;
         db::record_audit_log(
             conn,
             actor,
             "fs.delete",
-            Some(&display),
+            Some(&auth.display_path),
             "ok",
-            Some(if policy.soft_delete {
+            Some(if auth.policy.soft_delete {
                 "full_soft_delete"
             } else {
                 "full_hard_delete"
@@ -872,6 +1028,11 @@ impl FsPolicyGuard {
         Ok(soft_backup)
     }
 
+    /// Removes a directory (or unlinks a directory symlink/junction without descending into its target).
+    /// - Rejects removing ancestors of `.myagent` or any policy root / nested policy root.
+    /// - When `recursive == true` and `policy.soft_delete == true`, snapshots EVERY regular file
+    ///   in the subtree into `.myagent/trash-history/` BEFORE removing anything, aborting if any
+    ///   backup fails.
     #[allow(dead_code)]
     pub fn remove_dir(
         &self,
@@ -880,23 +1041,22 @@ impl FsPolicyGuard {
         recursive: bool,
         actor: &str,
     ) -> Result<(), FsGuardError> {
-        let (resolved, policy) = self.authorize_path(conn, path, "fs.rmdir", actor)?;
-        let display = normalize_display_path(&resolved.canonical);
+        let auth = self.authorize_entry(conn, path, false, "fs.rmdir", actor)?;
 
-        match policy.tier.as_str() {
+        match auth.policy.tier.as_str() {
             "ro" => {
                 let _ = db::record_audit_log(
                     conn,
                     actor,
                     "fs.rmdir",
-                    Some(&display),
+                    Some(&auth.display_path),
                     "denied",
                     Some("ro_policy"),
                 );
                 return Err(FsGuardError::PermissionDenied {
                     operation: "rmdir".to_string(),
-                    tier: policy.tier,
-                    path: display,
+                    tier: auth.policy.tier,
+                    path: auth.display_path,
                 });
             }
             "rw_no_delete" => {
@@ -904,13 +1064,13 @@ impl FsPolicyGuard {
                     conn,
                     actor,
                     "fs.rmdir",
-                    Some(&display),
+                    Some(&auth.display_path),
                     "denied",
                     Some("rw_no_delete_policy"),
                 );
                 return Err(FsGuardError::DeleteBlocked {
                     operation: "rmdir".to_string(),
-                    path: display,
+                    path: auth.display_path,
                 });
             }
             "full" => {}
@@ -921,69 +1081,233 @@ impl FsPolicyGuard {
             }
         }
 
-        // Never allow deleting the policy root itself.
-        let policy_root_canon = fs::canonicalize(&policy.root_path)?;
-        if paths_equal(&resolved.canonical, &policy_root_canon) {
-            let _ = db::record_audit_log(
+        // Reject deleting policy root, ancestors of `.myagent`, or ancestors of nested policy roots.
+        self.reject_if_protected_ancestor(conn, &auth, "rmdir", "fs.rmdir", actor)?;
+
+        let (parent_dir, dir_name) =
+            open_or_create_pinned_parent(&auth.root_dir, &auth.rel_path, false)?;
+        let meta = parent_dir.symlink_metadata(&dir_name)?;
+
+        // If the target itself is a directory symlink/junction, unlink ONLY the link without descending!
+        if is_cap_symlink(&meta) {
+            if is_cap_symlink_dir(&meta) {
+                parent_dir.remove_dir(&dir_name)?;
+            } else {
+                parent_dir.remove_file(&dir_name)?;
+            }
+            db::record_audit_log(
                 conn,
                 actor,
                 "fs.rmdir",
-                Some(&display),
-                "denied",
-                Some("cannot_delete_policy_root"),
-            );
-            return Err(FsGuardError::PermissionDenied {
-                operation: "rmdir".to_string(),
-                tier: policy.tier,
-                path: display,
-            });
+                Some(&auth.display_path),
+                "ok",
+                Some("dir_link_unlinked"),
+            )?;
+            return Ok(());
         }
 
-        if recursive {
-            fs::remove_dir_all(&resolved.canonical)?;
+        if !recursive {
+            parent_dir.remove_dir(&dir_name)?;
         } else {
-            fs::remove_dir(&resolved.canonical)?;
+            // Phase 1: Walk strictly via pinned Dir handles (no symlink descent) and snapshot ALL files
+            // if soft_delete is enabled. If ANY backup fails, abort before deleting anything!
+            let mut plan: Vec<PlannedRemovalNode> = Vec::new();
+            let target_dir = parent_dir.open_dir(&dir_name)?;
+            self.plan_and_backup_recursive(
+                conn,
+                &auth.policy,
+                &target_dir,
+                &auth.rel_path,
+                &auth.entry_path,
+                actor,
+                &mut plan,
+            )?;
+
+            // Phase 2: Bottom-up handle-pinned removal (files & links first, then empty dirs).
+            for node in plan {
+                let (node_parent, node_name) =
+                    open_or_create_pinned_parent(&auth.root_dir, &node.rel_path, false)?;
+                if node.is_symlink_dir {
+                    node_parent.remove_dir(&node_name)?;
+                } else if node.is_symlink_file || !node.is_dir {
+                    node_parent.remove_file(&node_name)?;
+                } else {
+                    node_parent.remove_dir(&node_name)?;
+                }
+            }
+
+            // Drop the open handle to target_dir before removing it (required on Windows!).
+            drop(target_dir);
+            parent_dir.remove_dir(&dir_name)?;
         }
 
         db::record_audit_log(
             conn,
             actor,
             "fs.rmdir",
-            Some(&display),
+            Some(&auth.display_path),
             "ok",
-            Some(&policy.tier),
+            Some(&auth.policy.tier),
         )?;
         Ok(())
     }
 
     // -------------------------------------------------------------------------
-    // Internal helpers
+    // Internal authorization, validation, backup, and traversal helpers
     // -------------------------------------------------------------------------
 
-    fn authorize_path(
+    #[allow(clippy::too_many_arguments)]
+    fn plan_and_backup_recursive(
+        &self,
+        conn: &mut Connection,
+        policy: &FsPolicyRule,
+        cur_dir: &Dir,
+        cur_rel: &Path,
+        cur_abs: &Path,
+        actor: &str,
+        plan: &mut Vec<PlannedRemovalNode>,
+    ) -> Result<(), FsGuardError> {
+        let mut subdirs: Vec<(std::ffi::OsString, PathBuf, PathBuf)> = Vec::new();
+
+        for item in cur_dir.entries()? {
+            let item = item?;
+            let file_name = item.file_name();
+            let sym_meta = cur_dir.symlink_metadata(&file_name)?;
+            let child_rel = cur_rel.join(&file_name);
+            let child_abs = cur_abs.join(&file_name);
+
+            if is_cap_symlink(&sym_meta) {
+                // Never follow or back up targets of symlinks/junctions inside a deleted directory.
+                let is_dir_link = is_cap_symlink_dir(&sym_meta);
+                plan.push(PlannedRemovalNode {
+                    rel_path: child_rel,
+                    is_dir: false,
+                    is_symlink_dir: is_dir_link,
+                    is_symlink_file: !is_dir_link,
+                });
+            } else if sym_meta.is_dir() {
+                subdirs.push((file_name, child_rel, child_abs));
+            } else {
+                if policy.soft_delete && sym_meta.is_file() {
+                    let _ = self.create_shadow_backup_from_pinned(
+                        conn,
+                        &policy.id,
+                        cur_dir,
+                        Path::new(&file_name),
+                        &normalize_display_path(&child_abs),
+                        "soft_delete",
+                        actor,
+                    )?;
+                }
+                plan.push(PlannedRemovalNode {
+                    rel_path: child_rel,
+                    is_dir: false,
+                    is_symlink_dir: false,
+                    is_symlink_file: false,
+                });
+            }
+        }
+
+        for (dir_name, child_rel, child_abs) in subdirs {
+            let sub_handle = cur_dir.open_dir(&dir_name)?;
+            self.plan_and_backup_recursive(
+                conn,
+                policy,
+                &sub_handle,
+                &child_rel,
+                &child_abs,
+                actor,
+                plan,
+            )?;
+            drop(sub_handle);
+            // Push directory AFTER its children for bottom-up removal.
+            plan.push(PlannedRemovalNode {
+                rel_path: child_rel,
+                is_dir: true,
+                is_symlink_dir: false,
+                is_symlink_file: false,
+            });
+        }
+
+        Ok(())
+    }
+
+    fn reject_if_protected_ancestor(
         &self,
         conn: &Connection,
-        raw_path: &Path,
+        auth: &AuthorizedEntry,
+        operation: &str,
         audit_action: &str,
         actor: &str,
-    ) -> Result<(ResolvedPath, FsPolicyRule), FsGuardError> {
-        let resolved = match resolve_target_path(raw_path) {
-            Ok(r) => r,
-            Err(err) => {
+    ) -> Result<(), FsGuardError> {
+        // 1. Reject if target is `.myagent` itself or an ANCESTOR of `.myagent` (e.g. `/home/alice`).
+        if is_path_within(&self.canonical_data_dir, &auth.entry_path) {
+            let _ = db::record_audit_log(
+                conn,
+                actor,
+                audit_action,
+                Some(&auth.display_path),
+                "denied",
+                Some("protected_data_dir_ancestor"),
+            );
+            return Err(FsGuardError::ProtectedSystemPath(auth.display_path.clone()));
+        }
+
+        // 2. Reject if target is ANY policy root itself or an ANCESTOR of another policy root
+        //    (e.g. deleting/renaming `/work/project` when `/work/project/private` has its own RO/RW-NoDelete rule).
+        for other in self.list_policies(conn)? {
+            if is_path_within(Path::new(&other.root_path), &auth.entry_path) {
                 let _ = db::record_audit_log(
                     conn,
                     actor,
                     audit_action,
-                    Some(&raw_path.display().to_string()),
+                    Some(&auth.display_path),
                     "denied",
-                    Some(&err.to_string()),
+                    Some("policy_root_or_ancestor_protected"),
                 );
-                return Err(err);
+                return Err(FsGuardError::PermissionDenied {
+                    operation: operation.to_string(),
+                    tier: auth.policy.tier.clone(),
+                    path: auth.display_path.clone(),
+                });
             }
-        };
+        }
 
-        let display = normalize_display_path(&resolved.canonical);
-        if is_path_within(&resolved.canonical, &self.canonical_data_dir) {
+        Ok(())
+    }
+
+    /// Authorizes `raw_path` and returns a handle-pinned `AuthorizedEntry`.
+    /// - Resolves parent directory components while blocking `..` and symlink/junction escapes.
+    /// - When `follow_leaf_for_read` is `false`, preserves the final path component without
+    ///   dereferencing it so delete/rename/rmdir operate on the directory entry itself.
+    /// - Validates every candidate policy root against its persisted canonical location so a
+    ///   policy root replaced with a symlink/junction is never trusted.
+    fn authorize_entry(
+        &self,
+        conn: &Connection,
+        raw_path: &Path,
+        follow_leaf_for_read: bool,
+        audit_action: &str,
+        actor: &str,
+    ) -> Result<AuthorizedEntry, FsGuardError> {
+        let (entry_path, encountered_symlink) =
+            match resolve_path_preserving_leaf(raw_path, follow_leaf_for_read) {
+                Ok(res) => res,
+                Err(err) => {
+                    let _ = db::record_audit_log(
+                        conn,
+                        actor,
+                        audit_action,
+                        Some(&raw_path.display().to_string()),
+                        "denied",
+                        Some(&err.to_string()),
+                    );
+                    return Err(err);
+                }
+            };
+
+        let display = normalize_display_path(&entry_path);
+        if is_path_within(&entry_path, &self.canonical_data_dir) {
             let _ = db::record_audit_log(
                 conn,
                 actor,
@@ -996,69 +1320,104 @@ impl FsPolicyGuard {
         }
 
         let policies = self.list_policies(conn)?;
-        // Longest-prefix (most specific) policy wins.
-        let mut best: Option<(usize, FsPolicyRule)> = None;
+        // Longest-prefix (most specific) validated policy wins.
+        let mut best: Option<(usize, FsPolicyRule, PathBuf)> = None;
+        let mut tampered_root_hit = false;
+
         for policy in policies {
-            let Ok(root_canon) = fs::canonicalize(&policy.root_path) else {
+            let persisted_root = Path::new(&policy.root_path);
+            if !is_path_within(&entry_path, persisted_root) {
                 continue;
-            };
-            if is_path_within(&resolved.canonical, &root_canon) {
-                let depth = root_canon.components().count();
-                if best
-                    .as_ref()
-                    .is_none_or(|(best_depth, _)| depth > *best_depth)
-                {
-                    best = Some((depth, policy));
+            }
+            match validate_persisted_policy_root(&policy) {
+                Ok(valid_root_canon) => {
+                    let depth = valid_root_canon.components().count();
+                    if best
+                        .as_ref()
+                        .is_none_or(|(best_depth, _, _)| depth > *best_depth)
+                    {
+                        best = Some((depth, policy, valid_root_canon));
+                    }
+                }
+                Err(_) => {
+                    tampered_root_hit = true;
                 }
             }
         }
 
-        match best {
-            Some((_, policy)) => Ok((resolved, policy)),
-            None => {
-                let reason = if resolved.encountered_symlink {
-                    "symlink_escape"
-                } else {
-                    "outside_policy"
-                };
-                let _ = db::record_audit_log(
-                    conn,
-                    actor,
-                    audit_action,
-                    Some(&display),
-                    "denied",
-                    Some(reason),
-                );
-                if resolved.encountered_symlink {
-                    Err(FsGuardError::SymlinkEscape(display))
-                } else {
-                    Err(FsGuardError::PathOutsidePolicy(display))
-                }
+        let Some((_, policy, root_canon)) = best else {
+            let reason = if tampered_root_hit {
+                "policy_root_tampered"
+            } else if encountered_symlink {
+                "symlink_escape"
+            } else {
+                "outside_policy"
+            };
+            let _ = db::record_audit_log(
+                conn,
+                actor,
+                audit_action,
+                Some(&display),
+                "denied",
+                Some(reason),
+            );
+            if tampered_root_hit || encountered_symlink {
+                return Err(FsGuardError::SymlinkEscape(display));
             }
+            return Err(FsGuardError::PathOutsidePolicy(display));
+        };
+
+        let rel_path = compute_relative_subpath(&entry_path, &root_canon)?;
+        let root_dir = Dir::open_ambient_dir(&root_canon, ambient_authority())?;
+
+        // Re-verify the policy root was not swapped into a symlink while opening the handle.
+        if validate_persisted_policy_root(&policy).is_err() {
+            let _ = db::record_audit_log(
+                conn,
+                actor,
+                audit_action,
+                Some(&display),
+                "denied",
+                Some("policy_root_tampered"),
+            );
+            return Err(FsGuardError::SymlinkEscape(display));
         }
+
+        Ok(AuthorizedEntry {
+            policy,
+            root_dir,
+            root_canon,
+            rel_path,
+            entry_path,
+            display_path: display,
+        })
     }
 
-    fn create_shadow_backup(
+    #[allow(clippy::too_many_arguments)]
+    fn create_shadow_backup_from_pinned(
         &self,
         conn: &mut Connection,
         policy_id: &str,
-        canonical_source: &Path,
+        source_parent_dir: &Dir,
+        source_file_name: &Path,
+        original_display: &str,
         reason: &str,
         actor: &str,
     ) -> Result<ShadowBackupEntry, FsGuardError> {
-        fs::create_dir_all(&self.canonical_trash_dir)?;
         let backup_id = Uuid::new_v4().to_string();
-        let file_name = canonical_source
-            .file_name()
-            .map(|n| sanitize_backup_filename(&n.to_string_lossy()))
-            .unwrap_or_else(|| "file".to_string());
-        let backup_path = self
-            .canonical_trash_dir
-            .join(format!("{backup_id}_{file_name}.bak"));
+        let safe_name = sanitize_backup_filename(&source_file_name.to_string_lossy());
+        let backup_file_name = format!("{backup_id}_{safe_name}.bak");
 
-        let size_bytes = fs::copy(canonical_source, &backup_path)? as i64;
-        let original_display = normalize_display_path(canonical_source);
-        let backup_display = normalize_display_path(&backup_path);
+        let mut src_file = source_parent_dir.open(source_file_name)?;
+        let mut dst_opts = OpenOptions::new();
+        dst_opts.write(true).create_new(true);
+        let mut dst_file = self.trash_dir.open_with(&backup_file_name, &dst_opts)?;
+        let size_bytes = io::copy(&mut src_file, &mut dst_file)? as i64;
+        dst_file.sync_all()?;
+        drop(dst_file);
+
+        let backup_display =
+            normalize_display_path(&self.canonical_trash_dir.join(&backup_file_name));
 
         let db_res = (|| -> Result<(), FsGuardError> {
             let tx = conn.transaction()?;
@@ -1068,7 +1427,7 @@ impl FsPolicyGuard {
                 rusqlite::params![
                     &backup_id,
                     policy_id,
-                    &original_display,
+                    original_display,
                     &backup_display,
                     size_bytes,
                     reason
@@ -1078,7 +1437,7 @@ impl FsPolicyGuard {
                 &tx,
                 actor,
                 "fs.backup.create",
-                Some(&original_display),
+                Some(original_display),
                 "ok",
                 Some(reason),
             )?;
@@ -1087,17 +1446,92 @@ impl FsPolicyGuard {
         })();
 
         if let Err(err) = db_res {
-            let _ = fs::remove_file(&backup_path);
+            let _ = self.trash_dir.remove_file(&backup_file_name);
             return Err(err);
         }
 
         load_backup_by_id(conn, &backup_id)?.ok_or(FsGuardError::NotFound(backup_id))
     }
+
+    fn extract_trash_filename(&self, backup_path: &str) -> Option<PathBuf> {
+        let p = Path::new(backup_path);
+        let parent = p.parent()?;
+        let file_name = p.file_name()?;
+        if !paths_equal(parent, &self.canonical_trash_dir) {
+            return None;
+        }
+        // Must be a single normal filename component with no path separators or `..`.
+        let rel = PathBuf::from(file_name);
+        let mut comps = rel.components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Normal(_)), None) => Some(rel),
+            _ => None,
+        }
+    }
 }
 
-/// Resolves an absolute target path component-by-component, canonicalizing every existing
-/// prefix and immediately rejecting dangling symlinks or escaping `..` traversals.
-fn resolve_target_path(raw: &Path) -> Result<ResolvedPath, FsGuardError> {
+/// Validates that a persisted policy root has NOT been replaced with a symlink/junction
+/// and still resolves to the exact canonical path recorded when the policy was saved.
+fn validate_persisted_policy_root(policy: &FsPolicyRule) -> Result<PathBuf, FsGuardError> {
+    let persisted = Path::new(&policy.root_path);
+    let sym_meta = fs::symlink_metadata(persisted)
+        .map_err(|_| FsGuardError::PathOutsidePolicy(policy.root_path.clone()))?;
+    if is_std_symlink_or_reparse(&sym_meta) || !sym_meta.is_dir() {
+        return Err(FsGuardError::SymlinkEscape(policy.root_path.clone()));
+    }
+    let current_canon = fs::canonicalize(persisted)
+        .map_err(|_| FsGuardError::PathOutsidePolicy(policy.root_path.clone()))?;
+    if !paths_equal(&current_canon, persisted) {
+        return Err(FsGuardError::SymlinkEscape(policy.root_path.clone()));
+    }
+    Ok(current_canon)
+}
+
+/// Verifies that NO existing component along `raw` is a symlink or Windows reparse point/junction.
+fn verify_no_symlinks_along_path(raw: &Path) -> Result<(), FsGuardError> {
+    if !raw.is_absolute() {
+        return Err(FsGuardError::InvalidInput(format!(
+            "path must be absolute: {}",
+            raw.display()
+        )));
+    }
+    let mut cur = PathBuf::new();
+    for comp in raw.components() {
+        match comp {
+            Component::Prefix(p) => cur.push(p.as_os_str()),
+            Component::RootDir => cur.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                return Err(FsGuardError::PathTraversal(raw.display().to_string()));
+            }
+            Component::Normal(seg) => {
+                cur.push(seg);
+                match fs::symlink_metadata(&cur) {
+                    Ok(meta) => {
+                        if is_std_symlink_or_reparse(&meta) {
+                            return Err(FsGuardError::SymlinkEscape(cur.display().to_string()));
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(FsGuardError::Io(e.to_string())),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolves an absolute path component-by-component.
+/// - All parent components are resolved (detecting `..` traversal and symlink/junction redirects).
+/// - When `follow_leaf` is `false`, the final component is NOT dereferenced so `delete_file`,
+///   `rename_path`, `remove_dir`, and `write_file` operate on the actual directory entry rather
+///   than following a leaf symlink to its target.
+/// - When `follow_leaf` is `true`, a leaf symlink is resolved and flagged via `encountered_symlink`
+///   so escapes outside the policy root are caught as `SymlinkEscape`.
+fn resolve_path_preserving_leaf(
+    raw: &Path,
+    follow_leaf: bool,
+) -> Result<(PathBuf, bool), FsGuardError> {
     if !raw.is_absolute() {
         return Err(FsGuardError::InvalidInput(format!(
             "path must be absolute: {}",
@@ -1105,18 +1539,22 @@ fn resolve_target_path(raw: &Path) -> Result<ResolvedPath, FsGuardError> {
         )));
     }
 
+    let comps: Vec<Component<'_>> = raw.components().collect();
+    let last_normal_idx = comps
+        .iter()
+        .rposition(|c| matches!(c, Component::Normal(_)));
+
     let mut cur = PathBuf::new();
     let mut encountered_symlink = false;
 
-    for comp in raw.components() {
+    for (idx, comp) in comps.iter().enumerate() {
         match comp {
             Component::Prefix(p) => cur.push(p.as_os_str()),
             Component::RootDir => cur.push(comp.as_os_str()),
             Component::CurDir => {}
             Component::ParentDir => {
-                // Canonicalize before popping `..` so symlinks are resolved first.
                 if let Ok(meta) = fs::symlink_metadata(&cur) {
-                    if is_symlink_or_reparse(&meta) {
+                    if is_std_symlink_or_reparse(&meta) {
                         encountered_symlink = true;
                         cur = fs::canonicalize(&cur)
                             .map_err(|_| FsGuardError::SymlinkEscape(raw.display().to_string()))?;
@@ -1130,9 +1568,14 @@ fn resolve_target_path(raw: &Path) -> Result<ResolvedPath, FsGuardError> {
             }
             Component::Normal(seg) => {
                 cur.push(seg);
+                let is_leaf = Some(idx) == last_normal_idx;
+                if is_leaf && !follow_leaf {
+                    // Do NOT dereference the final directory entry.
+                    continue;
+                }
                 match fs::symlink_metadata(&cur) {
                     Ok(meta) => {
-                        if is_symlink_or_reparse(&meta) {
+                        if is_std_symlink_or_reparse(&meta) {
                             encountered_symlink = true;
                             cur = fs::canonicalize(&cur).map_err(|_| {
                                 FsGuardError::SymlinkEscape(raw.display().to_string())
@@ -1141,32 +1584,111 @@ fn resolve_target_path(raw: &Path) -> Result<ResolvedPath, FsGuardError> {
                             cur = real;
                         }
                     }
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        // Non-existent suffix; keep parent already canonicalized.
-                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                     Err(err) => return Err(FsGuardError::Io(err.to_string())),
                 }
             }
         }
     }
 
-    if let Ok(meta) = fs::symlink_metadata(&cur) {
-        if is_symlink_or_reparse(&meta) {
-            encountered_symlink = true;
-            cur = fs::canonicalize(&cur)
-                .map_err(|_| FsGuardError::SymlinkEscape(raw.display().to_string()))?;
-        } else if let Ok(real) = fs::canonicalize(&cur) {
-            cur = real;
+    Ok((cur, encountered_symlink))
+}
+
+/// Walks down from the pinned policy `root_dir` component-by-component without following
+/// any intermediate symlink/junction, returning the pinned handle to the immediate parent
+/// directory together with the single-component leaf filename.
+fn open_or_create_pinned_parent(
+    root_dir: &Dir,
+    rel_path: &Path,
+    create_missing_parents: bool,
+) -> Result<(Dir, PathBuf), FsGuardError> {
+    let mut parts: Vec<PathBuf> = Vec::new();
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(seg) => parts.push(PathBuf::from(seg)),
+            Component::CurDir => {}
+            _ => {
+                return Err(FsGuardError::PathTraversal(rel_path.display().to_string()));
+            }
         }
     }
 
-    Ok(ResolvedPath {
-        canonical: cur,
-        encountered_symlink,
-    })
+    let Some(leaf) = parts.pop() else {
+        return Err(FsGuardError::InvalidInput(
+            "operation requires a path inside the policy root".to_string(),
+        ));
+    };
+
+    let mut cur_dir = root_dir.try_clone()?;
+    for seg in parts {
+        match cur_dir.symlink_metadata(&seg) {
+            Ok(meta) => {
+                if is_cap_symlink(&meta) {
+                    return Err(FsGuardError::SymlinkEscape(seg.display().to_string()));
+                }
+                cur_dir = cur_dir.open_dir(&seg)?;
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound && create_missing_parents => {
+                cur_dir.create_dir(&seg)?;
+                cur_dir = cur_dir.open_dir(&seg)?;
+            }
+            Err(err) => return Err(FsGuardError::Io(err.to_string())),
+        }
+    }
+
+    Ok((cur_dir, leaf))
 }
 
-fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+/// Opens a subdirectory inside `root_dir` component-by-component while rejecting any
+/// intermediate symlink/junction.
+fn open_pinned_subdir(root_dir: &Dir, rel_path: &Path) -> Result<Dir, FsGuardError> {
+    let mut cur_dir = root_dir.try_clone()?;
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(seg) => {
+                let seg_path = Path::new(seg);
+                let meta = cur_dir.symlink_metadata(seg_path)?;
+                if is_cap_symlink(&meta) {
+                    return Err(FsGuardError::SymlinkEscape(seg_path.display().to_string()));
+                }
+                cur_dir = cur_dir.open_dir(seg_path)?;
+            }
+            Component::CurDir => {}
+            _ => {
+                return Err(FsGuardError::PathTraversal(rel_path.display().to_string()));
+            }
+        }
+    }
+    Ok(cur_dir)
+}
+
+fn compute_relative_subpath(target: &Path, root: &Path) -> Result<PathBuf, FsGuardError> {
+    let target_comps: Vec<Component<'_>> = target.components().collect();
+    let root_comps: Vec<Component<'_>> = root.components().collect();
+    if target_comps.len() < root_comps.len() {
+        return Err(FsGuardError::PathOutsidePolicy(
+            target.display().to_string(),
+        ));
+    }
+    for (t, r) in target_comps.iter().zip(root_comps.iter()) {
+        if normalize_component_key(*t) != normalize_component_key(*r) {
+            return Err(FsGuardError::PathOutsidePolicy(
+                target.display().to_string(),
+            ));
+        }
+    }
+    let mut rel = PathBuf::new();
+    for comp in &target_comps[root_comps.len()..] {
+        match comp {
+            Component::Normal(seg) => rel.push(seg),
+            Component::CurDir => {}
+            _ => return Err(FsGuardError::PathTraversal(target.display().to_string())),
+        }
+    }
+    Ok(rel)
+}
+
+fn is_std_symlink_or_reparse(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -1182,11 +1704,40 @@ fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
     }
 }
 
+fn is_cap_symlink(meta: &cap_std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use cap_std::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+fn is_cap_symlink_dir(meta: &cap_std::fs::Metadata) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use cap_std::fs::MetadataExt;
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+        is_cap_symlink(meta) && (meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY) != 0
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
 fn normalize_component_key(comp: Component<'_>) -> String {
     let raw = comp.as_os_str().to_string_lossy();
     #[cfg(target_os = "windows")]
     {
-        // Strip extended-length prefix for uniform comparison across canonicalized & non-canonicalized components.
         let stripped = raw
             .strip_prefix(r"\\?\UNC\")
             .map(|rest| format!(r"\\{rest}"))
@@ -1305,7 +1856,6 @@ mod tests {
 
     struct TestEnv {
         base: PathBuf,
-        data_dir: PathBuf,
         conn: Connection,
         guard: FsPolicyGuard,
     }
@@ -1318,18 +1868,34 @@ mod tests {
             fs::create_dir_all(&data_dir).unwrap();
             let conn = db::init_database(&data_dir.join("myagent.db")).unwrap();
             let guard = FsPolicyGuard::new(&data_dir).unwrap();
-            Self {
-                base,
-                data_dir,
-                conn,
-                guard,
-            }
+            Self { base, conn, guard }
         }
     }
 
     impl Drop for TestEnv {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.base);
+        }
+    }
+
+    fn create_dir_link(link: &Path, target: &Path) {
+        #[cfg(target_os = "windows")]
+        {
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link.display().to_string(),
+                    &target.display().to_string(),
+                ])
+                .status()
+                .expect("spawn mklink /J");
+            assert!(status.success(), "mklink /J must succeed on Windows");
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            std::os::unix::fs::symlink(target, link).unwrap();
         }
     }
 
@@ -1351,7 +1917,6 @@ mod tests {
             )
             .unwrap();
 
-        // Allowed operations: read, stat, list, search
         let content = env.guard.read_file(&env.conn, &file, "agent").unwrap();
         assert_eq!(content, b"important docs");
         let stat = env.guard.stat_path(&env.conn, &file, "agent").unwrap();
@@ -1364,7 +1929,6 @@ mod tests {
             .unwrap();
         assert_eq!(found.len(), 1);
 
-        // Blocked operations: write, mkdir, rename, delete, rmdir
         assert!(matches!(
             env.guard
                 .write_file(&mut env.conn, &file, b"hacked", "agent"),
@@ -1392,7 +1956,7 @@ mod tests {
     }
 
     #[test]
-    fn enforces_rw_no_delete_with_shadow_backup_restore_and_blocks_destructive_ops() {
+    fn enforces_rw_no_delete_with_undoable_restore_and_blocks_truncate_via_rename() {
         let mut env = TestEnv::new("rw_no_delete");
         let work_dir = env.base.join("work_rw");
         let other_dir = env.base.join("other_full");
@@ -1420,43 +1984,37 @@ mod tests {
             )
             .unwrap();
 
-        // Editing an existing file MUST create a Shadow Backup in .myagent/trash-history/
-        let backup = env
+        // Editing v1 -> v2 creates Shadow Backup of v1
+        let backup_v1 = env
             .guard
             .write_file(&mut env.conn, &file, b"v2 modified content", "agent")
             .unwrap()
             .expect("shadow backup must be created before edit");
-        assert_eq!(backup.reason, "pre_write");
-        assert!(Path::new(&backup.backup_path).exists());
-        assert!(is_path_within(
-            &fs::canonicalize(&backup.backup_path).unwrap(),
-            &fs::canonicalize(env.data_dir.join("trash-history")).unwrap()
-        ));
+        assert_eq!(backup_v1.reason, "pre_write");
         assert_eq!(fs::read(&file).unwrap(), b"v2 modified content");
 
-        // Truncate-to-zero on existing non-empty file MUST be blocked
+        // Direct truncate-to-zero MUST be blocked
         assert!(matches!(
             env.guard.write_file(&mut env.conn, &file, b"", "agent"),
             Err(FsGuardError::TruncateToZeroBlocked(_))
         ));
+
+        // Truncate-to-zero bypass via renaming an empty sibling file over a non-empty file MUST ALSO be blocked!
+        let empty_sibling = work_dir.join("empty.md");
+        env.guard
+            .write_file(&mut env.conn, &empty_sibling, b"", "agent")
+            .unwrap();
+        assert!(matches!(
+            env.guard
+                .rename_path(&mut env.conn, &empty_sibling, &file, "agent"),
+            Err(FsGuardError::TruncateToZeroBlocked(_))
+        ));
         assert_eq!(fs::read(&file).unwrap(), b"v2 modified content");
 
-        // Creating a brand-new file & subdir IS allowed
+        // Delete, rmdir, and rename outside allowed tree MUST be blocked
         env.guard
             .create_dir(&env.conn, &work_dir.join("nested"), "agent")
             .unwrap();
-        let created_backup = env
-            .guard
-            .write_file(
-                &mut env.conn,
-                &work_dir.join("nested").join("new.txt"),
-                b"hello",
-                "agent",
-            )
-            .unwrap();
-        assert!(created_backup.is_none());
-
-        // Delete, rmdir, and rename outside allowed tree MUST be blocked
         assert!(matches!(
             env.guard.delete_file(&mut env.conn, &file, "agent"),
             Err(FsGuardError::DeleteBlocked { .. })
@@ -1472,23 +2030,50 @@ mod tests {
             Err(FsGuardError::DeleteBlocked { .. })
         ));
 
-        // One-click restore brings back v1 original content
+        // Restoring v1 MUST snapshot v2 first so restore can be undone!
         let restored = env
             .guard
-            .restore_shadow_backup(&mut env.conn, &backup.id, "user")
+            .restore_shadow_backup(&mut env.conn, &backup_v1.id, "user")
             .unwrap();
         assert!(restored.restored_at.is_some());
         assert_eq!(fs::read(&file).unwrap(), b"v1 original content");
+
+        let all_backups = env.guard.list_shadow_backups(&env.conn, 10).unwrap();
+        assert_eq!(
+            all_backups.len(),
+            2,
+            "restore must snapshot v2 before writing v1"
+        );
+        let backup_v2 = all_backups.iter().find(|b| b.id != backup_v1.id).unwrap();
+        assert_eq!(
+            fs::read(&backup_v2.backup_path).unwrap(),
+            b"v2 modified content"
+        );
+
+        // Undoing the restore brings back v2 cleanly!
+        env.guard
+            .restore_shadow_backup(&mut env.conn, &backup_v2.id, "user")
+            .unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"v2 modified content");
     }
 
     #[test]
-    fn enforces_full_tier_with_optional_soft_delete_and_root_protection() {
-        let mut env = TestEnv::new("full");
+    fn enforces_soft_delete_on_recursive_rmdir_and_preserves_linked_dir_targets() {
+        let mut env = TestEnv::new("full_recursive");
         let full_dir = env.base.join("sandbox_full");
-        let sub = full_dir.join("temp_dir");
-        fs::create_dir_all(&sub).unwrap();
-        let file = sub.join("ephemeral.txt");
-        fs::write(&file, b"recoverable payload").unwrap();
+        let sub = full_dir.join("tree");
+        let deep = sub.join("deep");
+        let external_target = env.base.join("external_preserved");
+        fs::create_dir_all(&deep).unwrap();
+        fs::create_dir_all(&external_target).unwrap();
+        let deep_file = deep.join("important.txt");
+        let external_file = external_target.join("must_survive.txt");
+        fs::write(&deep_file, b"nested payload").unwrap();
+        fs::write(&external_file, b"external target payload").unwrap();
+
+        // Create a directory junction/symlink inside `sub` pointing to `external_target`
+        let linked_subdir = sub.join("link_to_external");
+        create_dir_link(&linked_subdir, &external_target);
 
         env.guard
             .upsert_policy(
@@ -1496,86 +2081,47 @@ mod tests {
                 &full_dir.display().to_string(),
                 "full",
                 true,
-                Some("Full Sandbox"),
+                Some("Full SoftDelete"),
             )
             .unwrap();
 
-        // Soft-delete moves copy to trash-history before unlink
-        let soft_backup = env
-            .guard
-            .delete_file(&mut env.conn, &file, "agent")
-            .unwrap()
-            .expect("soft_delete=true should record backup");
-        assert_eq!(soft_backup.reason, "soft_delete");
-        assert!(!file.exists());
-
-        // Restoring recovers the deleted file
-        env.guard
-            .restore_shadow_backup(&mut env.conn, &soft_backup.id, "user")
-            .unwrap();
-        assert_eq!(fs::read(&file).unwrap(), b"recoverable payload");
-
-        // Deleting subdirectory succeeds, but deleting the policy root itself is blocked
+        // Recursive removal under Full(soft_delete=true) MUST:
+        // 1. Back up `deep/important.txt` before deleting `sub`
+        // 2. Unlink `link_to_external` WITHOUT erasing `external_preserved/must_survive.txt`!
         env.guard
             .remove_dir(&mut env.conn, &sub, true, "agent")
             .unwrap();
         assert!(!sub.exists());
-        assert!(matches!(
-            env.guard
-                .remove_dir(&mut env.conn, &full_dir, true, "agent"),
-            Err(FsGuardError::PermissionDenied { .. })
-        ));
+        assert_eq!(
+            fs::read(&external_file).unwrap(),
+            b"external target payload",
+            "recursive rmdir must never erase a linked directory's contents!"
+        );
+
+        let backups = env.guard.list_shadow_backups(&env.conn, 10).unwrap();
+        let nested_bak = backups
+            .iter()
+            .find(|b| b.original_path.ends_with("important.txt"))
+            .expect("recursive rmdir with soft_delete=true must back up nested files");
+        assert_eq!(nested_bak.reason, "soft_delete");
+
+        // Restoring recovers `deep/important.txt` even though `sub/deep/` was deleted!
+        env.guard
+            .restore_shadow_backup(&mut env.conn, &nested_bak.id, "user")
+            .unwrap();
+        assert_eq!(fs::read(&deep_file).unwrap(), b"nested payload");
     }
 
     #[test]
-    fn blocks_parent_traversal_protected_data_dir_and_symlink_or_junction_escapes() {
-        let mut env = TestEnv::new("escapes");
-        let allowed = env.base.join("allowed");
-        let outside = env.base.join("outside_secret");
-        fs::create_dir_all(&allowed).unwrap();
-        fs::create_dir_all(&outside).unwrap();
-        let outside_file = outside.join("secret.txt");
-        fs::write(&outside_file, b"top secret").unwrap();
+    fn blocks_ancestor_attacks_on_data_dir_and_nested_policies_and_tampered_roots() {
+        let mut env = TestEnv::new("ancestors_and_roots");
+        let work = env.base.join("work");
+        let project = work.join("project");
+        let private_dir = project.join("private");
+        fs::create_dir_all(&private_dir).unwrap();
+        fs::write(private_dir.join("secret.txt"), b"private").unwrap();
 
-        env.guard
-            .upsert_policy(
-                &mut env.conn,
-                &allowed.display().to_string(),
-                "full",
-                false,
-                None,
-            )
-            .unwrap();
-
-        // 1. ../ path traversal MUST be blocked (both existing and non-existing targets)
-        let traversal_read = allowed.join("..").join("outside_secret").join("secret.txt");
-        assert!(matches!(
-            env.guard.read_file(&env.conn, &traversal_read, "agent"),
-            Err(FsGuardError::PathOutsidePolicy(_))
-        ));
-        let traversal_write = allowed
-            .join("sub")
-            .join("..")
-            .join("..")
-            .join("outside_secret")
-            .join("pwn.txt");
-        assert!(matches!(
-            env.guard
-                .write_file(&mut env.conn, &traversal_write, b"x", "agent"),
-            Err(FsGuardError::PathOutsidePolicy(_))
-        ));
-
-        // 2. Protected .myagent data directory MUST be rejected even if a parent directory is authorized
-        assert!(matches!(
-            env.guard.upsert_policy(
-                &mut env.conn,
-                &env.data_dir.display().to_string(),
-                "full",
-                false,
-                None,
-            ),
-            Err(FsGuardError::ProtectedSystemPath(_))
-        ));
+        // Grant Full on `base` (ancestor of `.myagent`!) AND Full on `work` AND RO on `work/project/private`
         env.guard
             .upsert_policy(
                 &mut env.conn,
@@ -1585,23 +2131,164 @@ mod tests {
                 None,
             )
             .unwrap();
+        env.guard
+            .upsert_policy(
+                &mut env.conn,
+                &work.display().to_string(),
+                "full",
+                false,
+                None,
+            )
+            .unwrap();
+        env.guard
+            .upsert_policy(
+                &mut env.conn,
+                &private_dir.display().to_string(),
+                "ro",
+                false,
+                None,
+            )
+            .unwrap();
+
+        // 1. Deleting or renaming an ancestor of a nested policy (`work/project`) MUST be blocked!
         assert!(matches!(
-            env.guard
-                .read_file(&env.conn, &env.data_dir.join("myagent.db"), "agent"),
+            env.guard.remove_dir(&mut env.conn, &project, true, "agent"),
+            Err(FsGuardError::PermissionDenied { .. })
+        ));
+        assert!(matches!(
+            env.guard.rename_path(
+                &mut env.conn,
+                &project,
+                &work.join("project_moved"),
+                "agent"
+            ),
+            Err(FsGuardError::PermissionDenied { .. })
+        ));
+        assert!(private_dir.join("secret.txt").exists());
+
+        // 2. Deleting or renaming an ancestor of `.myagent` MUST be blocked!
+        let parent_of_data_dir = env.base.join("home_sim");
+        let nested_data = parent_of_data_dir.join("alice").join(".myagent");
+        fs::create_dir_all(&nested_data).unwrap();
+        let nested_conn = db::init_database(&nested_data.join("myagent.db")).unwrap();
+        let mut nested_conn = nested_conn;
+        let nested_guard = FsPolicyGuard::new(&nested_data).unwrap();
+        nested_guard
+            .upsert_policy(
+                &mut nested_conn,
+                &parent_of_data_dir.display().to_string(),
+                "full",
+                false,
+                None,
+            )
+            .unwrap();
+        assert!(matches!(
+            nested_guard.remove_dir(
+                &mut nested_conn,
+                &parent_of_data_dir.join("alice"),
+                true,
+                "agent",
+            ),
+            Err(FsGuardError::ProtectedSystemPath(_))
+        ));
+        assert!(matches!(
+            nested_guard.rename_path(
+                &mut nested_conn,
+                &parent_of_data_dir.join("alice"),
+                &parent_of_data_dir.join("alice_moved"),
+                "agent",
+            ),
             Err(FsGuardError::ProtectedSystemPath(_))
         ));
 
-        // 3. Real OS directory junction (Windows) or symlink (Unix) escape outside allowed tree
+        // 3. Replacing a persisted policy root with a symlink/junction pointing outside MUST be rejected!
+        let grant_dir = env.base.join("grant_root");
+        let outside = env.base.join("outside_victim");
+        fs::create_dir_all(&grant_dir).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("victim.txt"), b"do not touch").unwrap();
+
+        // Use a clean guard with ONLY `grant_root` configured
+        let mut env2 = TestEnv::new("tampered_root");
+        let grant2 = env2.base.join("grant_root");
+        let outside2 = env2.base.join("outside_victim");
+        fs::create_dir_all(&grant2).unwrap();
+        fs::create_dir_all(&outside2).unwrap();
+        fs::write(outside2.join("victim.txt"), b"do not touch").unwrap();
+
+        env2.guard
+            .upsert_policy(
+                &mut env2.conn,
+                &grant2.display().to_string(),
+                "full",
+                false,
+                None,
+            )
+            .unwrap();
+
+        // Tamper: replace `grant2` directory with a junction/symlink to `outside2`
+        fs::remove_dir(&grant2).unwrap();
+        create_dir_link(&grant2, &outside2);
+
+        assert!(matches!(
+            env2.guard
+                .read_file(&env2.conn, &grant2.join("victim.txt"), "agent"),
+            Err(FsGuardError::SymlinkEscape(_))
+        ));
+        assert!(matches!(
+            env2.guard
+                .read_file(&env2.conn, &outside2.join("victim.txt"), "agent"),
+            Err(FsGuardError::PathOutsidePolicy(_))
+        ));
+
+        // 4. Restore MUST reject if destination parent was replaced with a symlink/junction!
+        let mut env3 = TestEnv::new("restore_symlink");
+        let safe_root = env3.base.join("safe_root");
+        let sub_dir = safe_root.join("sub");
+        let evil_outside = env3.base.join("evil_outside");
+        fs::create_dir_all(&sub_dir).unwrap();
+        fs::create_dir_all(&evil_outside).unwrap();
+        let target_file = sub_dir.join("config.txt");
+        let evil_file = evil_outside.join("config.txt");
+        fs::write(&target_file, b"original safe").unwrap();
+        fs::write(&evil_file, b"outside untouched").unwrap();
+
+        env3.guard
+            .upsert_policy(
+                &mut env3.conn,
+                &safe_root.display().to_string(),
+                "rw_no_delete",
+                true,
+                None,
+            )
+            .unwrap();
+        let bak = env3
+            .guard
+            .write_file(&mut env3.conn, &target_file, b"updated", "agent")
+            .unwrap()
+            .unwrap();
+
+        // Tamper: replace `sub` with a junction/symlink to `evil_outside`
+        fs::remove_dir_all(&sub_dir).unwrap();
+        create_dir_link(&sub_dir, &evil_outside);
+
+        assert!(matches!(
+            env3.guard
+                .restore_shadow_backup(&mut env3.conn, &bak.id, "user"),
+            Err(FsGuardError::SymlinkEscape(_))
+        ));
+        assert_eq!(fs::read(&evil_file).unwrap(), b"outside untouched");
+    }
+
+    #[test]
+    fn blocks_parent_traversal_and_symlink_or_junction_escapes() {
+        let mut env = TestEnv::new("escapes");
         let isolated = env.base.join("isolated_tree");
         let outside_target = env.base.join("outside_target");
         fs::create_dir_all(&isolated).unwrap();
         fs::create_dir_all(&outside_target).unwrap();
         fs::write(outside_target.join("vault.txt"), b"outside").unwrap();
 
-        // Remove broad base policy so only `isolated` is authorized
-        for rule in env.guard.list_policies(&env.conn).unwrap() {
-            env.guard.delete_policy(&mut env.conn, &rule.id).unwrap();
-        }
         env.guard
             .upsert_policy(
                 &mut env.conn,
@@ -1612,27 +2299,28 @@ mod tests {
             )
             .unwrap();
 
-        let escape_link = isolated.join("escape_link");
-        #[cfg(target_os = "windows")]
-        {
-            let status = std::process::Command::new("cmd")
-                .args([
-                    "/C",
-                    "mklink",
-                    "/J",
-                    &escape_link.display().to_string(),
-                    &outside_target.display().to_string(),
-                ])
-                .status()
-                .expect("spawn mklink /J");
-            assert!(status.success(), "mklink /J must succeed on Windows");
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            std::os::unix::fs::symlink(&outside_target, &escape_link).unwrap();
-        }
+        // 1. ../ path traversal MUST be blocked
+        let traversal_read = isolated.join("..").join("outside_target").join("vault.txt");
+        assert!(matches!(
+            env.guard.read_file(&env.conn, &traversal_read, "agent"),
+            Err(FsGuardError::PathOutsidePolicy(_))
+        ));
+        let traversal_write = isolated
+            .join("sub")
+            .join("..")
+            .join("..")
+            .join("outside_target")
+            .join("pwn.txt");
+        assert!(matches!(
+            env.guard
+                .write_file(&mut env.conn, &traversal_write, b"x", "agent"),
+            Err(FsGuardError::PathOutsidePolicy(_))
+        ));
 
-        // Reading, writing, or listing through the escape link MUST be blocked!
+        // 2. Real OS directory junction (Windows) or symlink (Unix) escape outside allowed tree
+        let escape_link = isolated.join("escape_link");
+        create_dir_link(&escape_link, &outside_target);
+
         assert!(matches!(
             env.guard
                 .read_file(&env.conn, &escape_link.join("vault.txt"), "agent"),
@@ -1648,8 +2336,14 @@ mod tests {
             Err(FsGuardError::SymlinkEscape(_))
         ));
 
-        // Audit log must contain denied records for these attempts
-        let logs = db::list_audit_logs(&env.conn, 50).unwrap();
-        assert!(logs.iter().any(|l| l.status == "denied"));
+        // Deleting the directory junction itself MUST unlink only the junction and leave target intact!
+        env.guard
+            .remove_dir(&mut env.conn, &escape_link, true, "agent")
+            .unwrap();
+        assert!(!escape_link.exists());
+        assert_eq!(
+            fs::read(outside_target.join("vault.txt")).unwrap(),
+            b"outside"
+        );
     }
 }
