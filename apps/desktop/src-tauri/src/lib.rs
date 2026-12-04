@@ -21,8 +21,8 @@ use crate::command_guard::{
 use crate::db::{AppSettings, AuditLogEntry, LanguagePreferences, SidebarLayout};
 use crate::fs_guard::{FsPolicyGuard, FsPolicyRule, ShadowBackupEntry};
 use crate::llama_manager::{
-    LlamaBinaryRecord, LlamaBinaryStatus, LlamaManager, LlamaModelConfig, LlamaModelConfigInput,
-    LlamaReleaseInfo, LlamaSlotStatus,
+    LlamaBinaryRecord, LlamaBinaryStatus, LlamaInstallProgress, LlamaManager, LlamaModelConfig,
+    LlamaModelConfigInput, LlamaReleaseInfo, LlamaSlotStatus,
 };
 use crate::sandbox::{
     SandboxConfig, SandboxEnvironmentStatus, SandboxExecutionResult, SandboxManager,
@@ -543,6 +543,11 @@ async fn check_llama_binary_updates(
 }
 
 #[tauri::command]
+fn get_llama_install_progress(state: State<'_, AppState>) -> LlamaInstallProgress {
+    state.llama_manager.get_install_progress()
+}
+
+#[tauri::command]
 async fn install_llama_binary(
     state: State<'_, AppState>,
     backend: String,
@@ -783,6 +788,7 @@ pub fn run() {
             run_sandbox_command,
             get_llama_binary_status,
             check_llama_binary_updates,
+            get_llama_install_progress,
             install_llama_binary,
             list_llama_model_configs,
             upsert_llama_model_config,

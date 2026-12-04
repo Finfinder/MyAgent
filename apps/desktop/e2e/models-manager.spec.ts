@@ -22,6 +22,10 @@ test.describe('Models Tab — llama-server Binary Manager & Multi-Slot Superviso
     await expect(page.getByTestId('llama-binary-installed-badge')).toContainText(
       'Zainstalowano b5120 (SHA-256 OK)',
     );
+    const progressCard = page.getByTestId('llama-install-progress');
+    await expect(progressCard).toBeVisible();
+    await expect(progressCard).toContainText('100%');
+    await expect(progressCard.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
 
     // 2. Create primary Chat LLM slot with custom ctx-size, flash-attn, KV-cache, coding preset & chat-template
     await page.locator('#llama-cfg-name').fill('Qwen2.5-Coder-7B');

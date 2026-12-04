@@ -14,7 +14,27 @@
     "updateAvailableBadge": "Update available: {{version}}",
     "upToDateBadge": "Up to date ({{version}})",
     "installedTableTitle": "Installed Local Binaries",
-    "emptyInstalled": "No llama-server binaries installed locally yet."
+    "emptyInstalled": "No llama-server binaries installed locally yet.",
+    "progress": {
+      "stepLabel": "Step {{current}}/{{total}}",
+      "bytesRatio": "{{downloaded}} / {{total}} MB",
+      "bytesOnly": "{{downloaded}} MB",
+      "speed": "{{speed}} MB/s",
+      "percent": "{{percent}}%",
+      "stages": {
+        "idle": "Idle",
+        "checking": "Checking ggml-org/llama.cpp releases...",
+        "downloading_binary": "Downloading llama-server binary...",
+        "verifying_binary": "Verifying SHA-256 digest...",
+        "extracting_binary": "Extracting llama-server archive...",
+        "downloading_cudart": "Downloading CUDA Runtime libraries (cudart)...",
+        "verifying_cudart": "Verifying CUDA Runtime SHA-256 digest...",
+        "extracting_cudart": "Extracting CUDA Runtime libraries...",
+        "finalizing": "Finalizing installation...",
+        "completed": "Installation & SHA-256 verification completed",
+        "error": "Binary installation failed"
+      }
+    }
   },
   "slots": {
     "title": "Active llama-server Slots & Live Telemetry",

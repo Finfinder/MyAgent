@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next';
 import {
   LlamaBinaryRecordSchema,
   LlamaBinaryStatusSchema,
+  LlamaInstallProgressSchema,
   LlamaModelConfigSchema,
   LlamaReleaseInfoSchema,
   LlamaSlotStatusSchema,
@@ -24,6 +25,7 @@ import {
   type LlamaBinaryRecord,
   type LlamaBinaryStatus,
   type LlamaFlashAttnMode,
+  type LlamaInstallProgress,
   type LlamaKvCacheType,
   type LlamaModelConfig,
   type LlamaModelConfigInput,
@@ -109,6 +111,8 @@ export function ModelsWorkspace() {
   const [binaryStatus, setBinaryStatus] = useState<LlamaBinaryStatus | null>(null);
   const [selectedBackend, setSelectedBackend] = useState<LlamaBackend>('cuda');
   const [releaseInfo, setReleaseInfo] = useState<LlamaReleaseInfo | null>(null);
+  const [installProgress, setInstallProgress] = useState<LlamaInstallProgress | null>(null);
+  const [installingBinary, setInstallingBinary] = useState(false);
 
   const [configs, setConfigs] = useState<LlamaModelConfig[]>([]);
   const [slots, setSlots] = useState<LlamaSlotStatus[]>([]);
@@ -124,10 +128,11 @@ export function ModelsWorkspace() {
       return;
     }
     try {
-      const [rawBin, rawConfigs, rawSlots] = await Promise.all([
+      const [rawBin, rawConfigs, rawSlots, rawProg] = await Promise.all([
         invoke<LlamaBinaryStatus>('get_llama_binary_status'),
         invoke<LlamaModelConfig[]>('list_llama_model_configs'),
         invoke<LlamaSlotStatus[]>('list_llama_slots'),
+        invoke<LlamaInstallProgress>('get_llama_install_progress'),
       ]);
       const parsedBin = LlamaBinaryStatusSchema.parse(rawBin);
       setBinaryStatus(parsedBin);
@@ -137,6 +142,11 @@ export function ModelsWorkspace() {
       }
       if (parsedBin.latestRelease) {
         setReleaseInfo(parsedBin.latestRelease);
+      }
+      const parsedProg = LlamaInstallProgressSchema.parse(rawProg);
+      if (parsedProg.active || parsedProg.stage === 'completed') {
+        setInstallProgress(parsedProg);
+        setInstallingBinary(parsedProg.active);
       }
       setConfigs(rawConfigs.map((c) => LlamaModelConfigSchema.parse(c)));
       setSlots(rawSlots.map((s) => LlamaSlotStatusSchema.parse(s)));
@@ -148,6 +158,33 @@ export function ModelsWorkspace() {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  // Poll live download/verification/extraction progress every 250ms while installing a binary
+  useEffect(() => {
+    if (!isTauriRuntime() || !installingBinary) {
+      return;
+    }
+    let active = true;
+    const poll = async () => {
+      try {
+        const raw = await invoke<LlamaInstallProgress>('get_llama_install_progress');
+        if (!active) return;
+        const parsed = LlamaInstallProgressSchema.parse(raw);
+        setInstallProgress(parsed);
+        if (!parsed.active) {
+          setInstallingBinary(false);
+        }
+      } catch {
+        // Non-fatal during polling
+      }
+    };
+    void poll();
+    const id = window.setInterval(() => void poll(), 250);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [installingBinary]);
 
   // Poll running slot telemetry (tok/s, KV-cache, VRAM, logs) every 2.5s while any slot is active
   const hasRunningSlot = slots.some((s) => s.state === 'running' || s.state === 'starting');
@@ -190,16 +227,40 @@ export function ModelsWorkspace() {
   const handleInstallBinary = async () => {
     if (!isTauriRuntime()) return;
     setBusy(true);
+    setInstallingBinary(true);
     setErrorMessage(null);
+    setInstallProgress({
+      active: true,
+      backend: selectedBackend,
+      versionTag: releaseInfo?.versionTag ?? null,
+      stage: 'checking',
+      assetName: releaseInfo?.assetName ?? null,
+      downloadedBytes: 0,
+      totalBytes: releaseInfo?.sizeBytes ?? null,
+      percent: 0,
+      speedBytesPerSec: null,
+      stepIndex: 1,
+      stepCount: selectedBackend === 'cuda' ? 2 : 1,
+      message: null,
+    });
     try {
       const raw = await invoke<LlamaBinaryRecord>('install_llama_binary', {
         backend: selectedBackend,
       });
       LlamaBinaryRecordSchema.parse(raw);
+      const finalProg = await invoke<LlamaInstallProgress>('get_llama_install_progress');
+      setInstallProgress(LlamaInstallProgressSchema.parse(finalProg));
       await refreshAll();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
+      try {
+        const errProg = await invoke<LlamaInstallProgress>('get_llama_install_progress');
+        setInstallProgress(LlamaInstallProgressSchema.parse(errProg));
+      } catch {
+        // Ignore
+      }
     } finally {
+      setInstallingBinary(false);
       setBusy(false);
     }
   };
@@ -435,6 +496,84 @@ export function ModelsWorkspace() {
             )}
           </div>
         </div>
+
+        {/* Live Binary Download / Verification / Extraction Progress */}
+        {installProgress && installProgress.stage !== 'idle' && (
+          <div
+            data-testid="llama-install-progress"
+            className="space-y-2 rounded-lg border border-indigo-200/80 bg-indigo-50/50 p-3 text-xs dark:border-indigo-900/60 dark:bg-indigo-950/30"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {installProgress.stepCount > 0 && (
+                  <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-300">
+                    {t('models:binary.progress.stepLabel', {
+                      current: installProgress.stepIndex,
+                      total: installProgress.stepCount,
+                    })}
+                  </span>
+                )}
+                <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                  {t(`models:binary.progress.stages.${installProgress.stage}`)}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+                {installProgress.totalBytes && installProgress.totalBytes > 0 ? (
+                  <span>
+                    {t('models:binary.progress.bytesRatio', {
+                      downloaded: (installProgress.downloadedBytes / (1024 * 1024)).toFixed(1),
+                      total: (installProgress.totalBytes / (1024 * 1024)).toFixed(1),
+                    })}
+                  </span>
+                ) : installProgress.downloadedBytes > 0 ? (
+                  <span>
+                    {t('models:binary.progress.bytesOnly', {
+                      downloaded: (installProgress.downloadedBytes / (1024 * 1024)).toFixed(1),
+                    })}
+                  </span>
+                ) : null}
+                {installProgress.speedBytesPerSec != null &&
+                  installProgress.speedBytesPerSec > 0 && (
+                    <span>
+                      {t('models:binary.progress.speed', {
+                        speed: (installProgress.speedBytesPerSec / (1024 * 1024)).toFixed(1),
+                      })}
+                    </span>
+                  )}
+                <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+                  {t('models:binary.progress.percent', {
+                    percent: Math.round(installProgress.percent),
+                  })}
+                </span>
+              </div>
+            </div>
+
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(installProgress.percent)}
+              className="h-2 w-full overflow-hidden rounded-full bg-indigo-200/70 dark:bg-zinc-800"
+            >
+              <div
+                className={`h-full rounded-full transition-all duration-150 ${
+                  installProgress.stage === 'error'
+                    ? 'bg-red-500'
+                    : installProgress.stage === 'completed'
+                      ? 'bg-emerald-500'
+                      : 'bg-indigo-600'
+                }`}
+                style={{ width: `${Math.min(100, Math.max(0, installProgress.percent))}%` }}
+              />
+            </div>
+
+            {installProgress.assetName && (
+              <div className="truncate font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                {installProgress.assetName}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* 2. Multi-Slot Process Supervisor & Live Telemetry */}

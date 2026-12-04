@@ -8,7 +8,7 @@ use std::net::TcpListener;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -87,6 +87,42 @@ pub struct LlamaBinaryStatus {
     pub detected_gpu_summary: String,
     pub installed_binaries: Vec<LlamaBinaryRecord>,
     pub latest_release: Option<LlamaReleaseInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LlamaInstallProgress {
+    pub active: bool,
+    pub backend: Option<String>,
+    pub version_tag: Option<String>,
+    pub stage: String,
+    pub asset_name: Option<String>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: f64,
+    pub speed_bytes_per_sec: Option<f64>,
+    pub step_index: u32,
+    pub step_count: u32,
+    pub message: Option<String>,
+}
+
+impl Default for LlamaInstallProgress {
+    fn default() -> Self {
+        Self {
+            active: false,
+            backend: None,
+            version_tag: None,
+            stage: "idle".to_string(),
+            asset_name: None,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: 0.0,
+            speed_bytes_per_sec: None,
+            step_index: 0,
+            step_count: 0,
+            message: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -192,10 +228,18 @@ pub struct ReleaseCatalogMeta {
     pub assets: Vec<ReleaseAssetMeta>,
 }
 
+pub type DownloadProgressCallback<'a> = &'a (dyn Fn(u64, Option<u64>, Option<f64>) + Send + Sync);
+
 pub trait ReleaseFetcher: Send + Sync {
     fn fetch_recent_releases(&self) -> Result<Vec<ReleaseCatalogMeta>, LlamaError>;
     fn fetch_text(&self, url: &str) -> Result<String, LlamaError>;
-    fn download_to_file(&self, url: &str, dest: &Path) -> Result<String, LlamaError>;
+    fn download_to_file(
+        &self,
+        url: &str,
+        dest: &Path,
+        expected_total: Option<u64>,
+        on_progress: DownloadProgressCallback<'_>,
+    ) -> Result<String, LlamaError>;
 }
 
 pub struct GithubReleaseFetcher;
@@ -278,7 +322,13 @@ impl ReleaseFetcher for GithubReleaseFetcher {
         })
     }
 
-    fn download_to_file(&self, url: &str, dest: &Path) -> Result<String, LlamaError> {
+    fn download_to_file(
+        &self,
+        url: &str,
+        dest: &Path,
+        expected_total: Option<u64>,
+        on_progress: DownloadProgressCallback<'_>,
+    ) -> Result<String, LlamaError> {
         Self::validate_download_url(url)?;
         let client = Self::build_client()?;
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -297,24 +347,47 @@ impl ReleaseFetcher for GithubReleaseFetcher {
                     resp.status()
                 )));
             }
+            let total_size = resp.content_length().or(expected_total);
             let mut file = File::create(dest)?;
             let mut hasher = Sha256::new();
-            let mut total: u64 = 0;
+            let mut downloaded: u64 = 0;
+            let started = Instant::now();
+            let mut last_emit = Instant::now();
+            on_progress(0, total_size, None);
+
             while let Some(chunk) = resp
                 .chunk()
                 .await
                 .map_err(|e| LlamaError::Network(format!("download stream error: {e}")))?
             {
-                total = total.saturating_add(chunk.len() as u64);
-                if total > MAX_DOWNLOAD_BYTES {
+                downloaded = downloaded.saturating_add(chunk.len() as u64);
+                if downloaded > MAX_DOWNLOAD_BYTES {
                     return Err(LlamaError::Network(
                         "download exceeded maximum allowed archive size (1 GiB)".to_string(),
                     ));
                 }
                 hasher.update(&chunk);
                 file.write_all(&chunk)?;
+
+                if last_emit.elapsed() >= Duration::from_millis(120) {
+                    let elapsed = started.elapsed().as_secs_f64();
+                    let speed = if elapsed > 0.05 {
+                        Some(downloaded as f64 / elapsed)
+                    } else {
+                        None
+                    };
+                    on_progress(downloaded, total_size, speed);
+                    last_emit = Instant::now();
+                }
             }
             file.flush()?;
+            let elapsed = started.elapsed().as_secs_f64();
+            let final_speed = if elapsed > 0.01 {
+                Some(downloaded as f64 / elapsed)
+            } else {
+                None
+            };
+            on_progress(downloaded, total_size.or(Some(downloaded)), final_speed);
             Ok(hex::encode(hasher.finalize()))
         })
     }
@@ -985,6 +1058,7 @@ pub struct LlamaManager {
     fetcher: Box<dyn ReleaseFetcher>,
     slots: Mutex<HashMap<String, ManagedSlot>>,
     cached_release: Mutex<Option<LlamaReleaseInfo>>,
+    install_progress: Arc<Mutex<LlamaInstallProgress>>,
 }
 
 impl Drop for LlamaManager {
@@ -1000,6 +1074,7 @@ impl LlamaManager {
             fetcher: Box::new(GithubReleaseFetcher),
             slots: Mutex::new(HashMap::new()),
             cached_release: Mutex::new(None),
+            install_progress: Arc::new(Mutex::new(LlamaInstallProgress::default())),
         }
     }
 
@@ -1010,6 +1085,20 @@ impl LlamaManager {
             fetcher,
             slots: Mutex::new(HashMap::new()),
             cached_release: Mutex::new(None),
+            install_progress: Arc::new(Mutex::new(LlamaInstallProgress::default())),
+        }
+    }
+
+    pub fn get_install_progress(&self) -> LlamaInstallProgress {
+        self.install_progress
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    fn update_install_progress<F: FnOnce(&mut LlamaInstallProgress)>(&self, updater: F) {
+        if let Ok(mut guard) = self.install_progress.lock() {
+            updater(&mut guard);
         }
     }
 
@@ -1107,9 +1196,65 @@ impl LlamaManager {
     }
 
     /// Downloads, SHA-256 verifies, safely extracts (including companion `cudart` runtime DLLs for CUDA),
-    /// and registers a hardware-matched `llama-server` binary.
+    /// and registers a hardware-matched `llama-server` binary while publishing live progress updates.
     /// Does NOT hold `db_conn` across network or extraction I/O.
     pub fn install_or_update_binary_shared(
+        &self,
+        db_conn: &Mutex<Connection>,
+        backend: &str,
+    ) -> Result<LlamaBinaryRecord, LlamaError> {
+        {
+            let mut guard = self
+                .install_progress
+                .lock()
+                .map_err(|e| LlamaError::Process(e.to_string()))?;
+            if guard.active {
+                return Err(LlamaError::Process(
+                    "another llama-server binary installation is already in progress".to_string(),
+                ));
+            }
+            *guard = LlamaInstallProgress {
+                active: true,
+                backend: Some(backend.to_string()),
+                version_tag: None,
+                stage: "checking".to_string(),
+                asset_name: None,
+                downloaded_bytes: 0,
+                total_bytes: None,
+                percent: 0.0,
+                speed_bytes_per_sec: None,
+                step_index: 1,
+                step_count: 1,
+                message: None,
+            };
+        }
+
+        let result = self.run_install_pipeline(db_conn, backend);
+        match &result {
+            Ok(rec) => {
+                self.update_install_progress(|p| {
+                    p.active = false;
+                    p.stage = "completed".to_string();
+                    p.version_tag = Some(rec.version_tag.clone());
+                    p.asset_name = Some(rec.asset_name.clone());
+                    p.percent = 100.0;
+                    p.speed_bytes_per_sec = None;
+                    p.message = None;
+                });
+            }
+            Err(err) => {
+                self.update_install_progress(|p| {
+                    p.active = false;
+                    p.stage = "error".to_string();
+                    p.speed_bytes_per_sec = None;
+                    p.message = Some(err.to_string());
+                });
+            }
+        }
+        result
+    }
+
+    fn run_install_pipeline(
         &self,
         db_conn: &Mutex<Connection>,
         backend: &str,
@@ -1122,6 +1267,13 @@ impl LlamaManager {
                 release_info.version_tag, release_info.asset_name
             ))
         })?;
+
+        let cudart_asset = if backend == "cuda" {
+            select_companion_cudart_asset(&release_meta, &primary_asset)
+        } else {
+            None
+        };
+        let step_count = if cudart_asset.is_some() { 2 } else { 1 };
 
         let backend_dir = self.binaries_dir.join(backend);
         fs::create_dir_all(&backend_dir)?;
@@ -1142,9 +1294,41 @@ impl LlamaManager {
         }
         let _cleanup = TempCleanup(archive_tmp.clone(), cudart_tmp.clone(), staging_dir.clone());
 
-        let actual_sha256 = self
-            .fetcher
-            .download_to_file(&release_info.download_url, &archive_tmp)?;
+        // Step 1: Download, verify, and extract primary llama-server binary archive
+        self.update_install_progress(|p| {
+            p.version_tag = Some(release_info.version_tag.clone());
+            p.asset_name = Some(release_info.asset_name.clone());
+            p.stage = "downloading_binary".to_string();
+            p.step_index = 1;
+            p.step_count = step_count;
+            p.downloaded_bytes = 0;
+            p.total_bytes = Some(release_info.size_bytes);
+            p.percent = 0.0;
+        });
+
+        let progress_arc = Arc::clone(&self.install_progress);
+        let on_primary_progress = move |downloaded: u64, total: Option<u64>, speed: Option<f64>| {
+            if let Ok(mut p) = progress_arc.lock() {
+                p.downloaded_bytes = downloaded;
+                p.total_bytes = total;
+                p.speed_bytes_per_sec = speed;
+                if let Some(t) = total.filter(|&v| v > 0) {
+                    p.percent = ((downloaded as f64 / t as f64) * 100.0).clamp(0.0, 100.0);
+                }
+            }
+        };
+
+        let actual_sha256 = self.fetcher.download_to_file(
+            &release_info.download_url,
+            &archive_tmp,
+            Some(release_info.size_bytes),
+            &on_primary_progress,
+        )?;
+
+        self.update_install_progress(|p| {
+            p.stage = "verifying_binary".to_string();
+            p.speed_bytes_per_sec = None;
+        });
         if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
             return Err(LlamaError::VerificationFailed(format!(
                 "SHA-256 mismatch for {}: expected {}, got {}",
@@ -1152,33 +1336,77 @@ impl LlamaManager {
             )));
         }
 
+        self.update_install_progress(|p| {
+            p.stage = "extracting_binary".to_string();
+            p.percent = 100.0;
+        });
         extract_archive_by_name(&release_info.asset_name, &archive_tmp, &staging_dir)?;
 
-        // For CUDA builds, also download, SHA-256 verify, and extract matching `cudart` runtime DLLs/SOs
-        // into the same folder so `llama-server` works out-of-the-box without a full CUDA Toolkit install.
-        if backend == "cuda" {
-            if let Some(cudart_asset) = select_companion_cudart_asset(&release_meta, &primary_asset)
-            {
-                let cudart_expected_sha =
-                    resolve_expected_sha256(self.fetcher.as_ref(), &release_meta, &cudart_asset)
-                        .ok_or_else(|| {
-                            LlamaError::VerificationFailed(format!(
-                                "companion CUDA runtime '{}' has no SHA-256 digest",
-                                cudart_asset.name
-                            ))
-                        })?;
-                let cudart_actual_sha = self
-                    .fetcher
-                    .download_to_file(&cudart_asset.browser_download_url, &cudart_tmp)?;
-                if !cudart_actual_sha.eq_ignore_ascii_case(&cudart_expected_sha) {
-                    return Err(LlamaError::VerificationFailed(format!(
-                        "SHA-256 mismatch for {}: expected {}, got {}",
-                        cudart_asset.name, cudart_expected_sha, cudart_actual_sha
-                    )));
-                }
-                extract_archive_by_name(&cudart_asset.name, &cudart_tmp, &staging_dir)?;
+        // Step 2 (CUDA only): Download, verify, and extract matching `cudart` runtime DLLs/SOs
+        if let Some(cudart_asset) = cudart_asset {
+            let cudart_expected_sha =
+                resolve_expected_sha256(self.fetcher.as_ref(), &release_meta, &cudart_asset)
+                    .ok_or_else(|| {
+                        LlamaError::VerificationFailed(format!(
+                            "companion CUDA runtime '{}' has no SHA-256 digest",
+                            cudart_asset.name
+                        ))
+                    })?;
+
+            self.update_install_progress(|p| {
+                p.asset_name = Some(cudart_asset.name.clone());
+                p.stage = "downloading_cudart".to_string();
+                p.step_index = 2;
+                p.step_count = step_count;
+                p.downloaded_bytes = 0;
+                p.total_bytes = Some(cudart_asset.size);
+                p.percent = 0.0;
+                p.speed_bytes_per_sec = None;
+            });
+
+            let progress_arc = Arc::clone(&self.install_progress);
+            let on_cudart_progress =
+                move |downloaded: u64, total: Option<u64>, speed: Option<f64>| {
+                    if let Ok(mut p) = progress_arc.lock() {
+                        p.downloaded_bytes = downloaded;
+                        p.total_bytes = total;
+                        p.speed_bytes_per_sec = speed;
+                        if let Some(t) = total.filter(|&v| v > 0) {
+                            p.percent = ((downloaded as f64 / t as f64) * 100.0).clamp(0.0, 100.0);
+                        }
+                    }
+                };
+
+            let cudart_actual_sha = self.fetcher.download_to_file(
+                &cudart_asset.browser_download_url,
+                &cudart_tmp,
+                Some(cudart_asset.size),
+                &on_cudart_progress,
+            )?;
+
+            self.update_install_progress(|p| {
+                p.stage = "verifying_cudart".to_string();
+                p.speed_bytes_per_sec = None;
+            });
+            if !cudart_actual_sha.eq_ignore_ascii_case(&cudart_expected_sha) {
+                return Err(LlamaError::VerificationFailed(format!(
+                    "SHA-256 mismatch for {}: expected {}, got {}",
+                    cudart_asset.name, cudart_expected_sha, cudart_actual_sha
+                )));
             }
+
+            self.update_install_progress(|p| {
+                p.stage = "extracting_cudart".to_string();
+                p.percent = 100.0;
+            });
+            extract_archive_by_name(&cudart_asset.name, &cudart_tmp, &staging_dir)?;
         }
+
+        self.update_install_progress(|p| {
+            p.stage = "finalizing".to_string();
+            p.percent = 100.0;
+            p.speed_bytes_per_sec = None;
+        });
 
         let staged_binary = find_llama_server_binary(&staging_dir).ok_or_else(|| {
             LlamaError::Archive(format!(
@@ -2086,12 +2314,21 @@ mod tests {
             Ok(String::new())
         }
 
-        fn download_to_file(&self, url: &str, dest: &Path) -> Result<String, LlamaError> {
+        fn download_to_file(
+            &self,
+            url: &str,
+            dest: &Path,
+            expected_total: Option<u64>,
+            on_progress: DownloadProgressCallback<'_>,
+        ) -> Result<String, LlamaError> {
             let bytes = self
                 .archives_by_url
                 .get(url)
                 .ok_or_else(|| LlamaError::Network(format!("unexpected test URL: {url}")))?;
+            let total = expected_total.or(Some(bytes.len() as u64));
+            on_progress(0, total, None);
             fs::write(dest, bytes)?;
+            on_progress(bytes.len() as u64, total, Some(10_000_000.0));
             Ok(hex::encode(Sha256::digest(bytes)))
         }
     }
@@ -2297,6 +2534,10 @@ mod tests {
         let installed = mgr_good
             .install_or_update_binary_shared(&env.db_conn, backend)
             .unwrap();
+        let final_progress = mgr_good.get_install_progress();
+        assert!(!final_progress.active);
+        assert_eq!(final_progress.stage, "completed");
+        assert_eq!(final_progress.percent, 100.0);
         assert_eq!(installed.version_tag, "b12973");
         assert_eq!(installed.sha256, good_sha);
         assert!(installed.exists_on_disk);

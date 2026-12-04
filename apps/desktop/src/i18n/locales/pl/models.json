@@ -14,7 +14,27 @@
     "updateAvailableBadge": "Dostępna aktualizacja: {{version}}",
     "upToDateBadge": "Wersja aktualna ({{version}})",
     "installedTableTitle": "Zainstalowane wydania lokalne",
-    "emptyInstalled": "Brak lokalnie zainstalowanych binariów llama-server."
+    "emptyInstalled": "Brak lokalnie zainstalowanych binariów llama-server.",
+    "progress": {
+      "stepLabel": "Krok {{current}}/{{total}}",
+      "bytesRatio": "{{downloaded}} / {{total}} MB",
+      "bytesOnly": "{{downloaded}} MB",
+      "speed": "{{speed}} MB/s",
+      "percent": "{{percent}}%",
+      "stages": {
+        "idle": "Bezczynny",
+        "checking": "Sprawdzanie wydań ggml-org/llama.cpp...",
+        "downloading_binary": "Pobieranie binarki llama-server...",
+        "verifying_binary": "Weryfikacja kryptograficzna SHA-256...",
+        "extracting_binary": "Rozpakowywanie archiwum llama-server...",
+        "downloading_cudart": "Pobieranie bibliotek CUDA Runtime (cudart)...",
+        "verifying_cudart": "Weryfikacja SHA-256 (CUDA Runtime)...",
+        "extracting_cudart": "Rozpakowywanie bibliotek CUDA Runtime...",
+        "finalizing": "Finalizowanie instalacji...",
+        "completed": "Instalacja i weryfikacja SHA-256 zakończone pomyślnie",
+        "error": "Błąd podczas instalacji binarki"
+      }
+    }
   },
   "slots": {
     "title": "Aktywne sloty llama-server i telemetria na żywo",

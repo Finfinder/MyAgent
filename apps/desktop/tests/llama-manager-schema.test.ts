@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   LlamaBinaryStatusSchema,
+  LlamaInstallProgressSchema,
   LlamaModelConfigSchema,
   LlamaSlotStatusSchema,
 } from '@myagent/shared';
@@ -85,5 +86,21 @@ describe('llama-server manager Zod contracts', () => {
       recentLogs: ['[llama-server] ready'],
     });
     expect(slot.metrics.predictedTokensPerSec).toBe(58.4);
+
+    const prog = LlamaInstallProgressSchema.parse({
+      active: true,
+      backend: 'cuda',
+      versionTag: 'b12973',
+      stage: 'downloading_cudart',
+      assetName: 'cudart-llama-bin-win-cuda-12.4-x64.zip',
+      downloadedBytes: 150_000_000,
+      totalBytes: 391_000_000,
+      percent: 38.4,
+      speedBytesPerSec: 22_500_000,
+      stepIndex: 2,
+      stepCount: 2,
+      message: null,
+    });
+    expect(prog.stage).toBe('downloading_cudart');
   });
 });

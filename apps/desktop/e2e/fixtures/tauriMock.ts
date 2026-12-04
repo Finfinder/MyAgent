@@ -144,6 +144,31 @@ export interface MockTauriState {
         logs: string[];
       }
     >;
+    installProgress: {
+      active: boolean;
+      backend: 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu' | null;
+      versionTag: string | null;
+      stage:
+        | 'idle'
+        | 'checking'
+        | 'downloading_binary'
+        | 'verifying_binary'
+        | 'extracting_binary'
+        | 'downloading_cudart'
+        | 'verifying_cudart'
+        | 'extracting_cudart'
+        | 'finalizing'
+        | 'completed'
+        | 'error';
+      assetName: string | null;
+      downloadedBytes: number;
+      totalBytes: number | null;
+      percent: number;
+      speedBytesPerSec: number | null;
+      stepIndex: number;
+      stepCount: number;
+      message: string | null;
+    };
   };
   auditLogs: MockAuditLogRecord[];
   invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }>;
@@ -229,6 +254,20 @@ export async function installTauriMock(
         nextConfigId: 1,
         configs: [],
         runningSlots: {},
+        installProgress: {
+          active: false,
+          backend: null,
+          versionTag: null,
+          stage: 'idle',
+          assetName: null,
+          downloadedBytes: 0,
+          totalBytes: null,
+          percent: 0,
+          speedBytesPerSec: null,
+          stepIndex: 0,
+          stepCount: 0,
+          message: null,
+        },
       },
       auditLogs: [],
       invokedCommands: [],
@@ -891,6 +930,9 @@ export async function installTauriMock(
           };
         }
 
+        case 'get_llama_install_progress':
+          return structuredClone(state.llama.installProgress);
+
         case 'install_llama_binary': {
           const backend = String(args.backend ?? 'cuda') as
             'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu';
@@ -911,6 +953,20 @@ export async function installTauriMock(
           } else {
             state.llama.installedBinaries.push(rec);
           }
+          state.llama.installProgress = {
+            active: false,
+            backend,
+            versionTag: 'b5120',
+            stage: 'completed',
+            assetName: rec.assetName,
+            downloadedBytes: 98_500_000,
+            totalBytes: 98_500_000,
+            percent: 100,
+            speedBytesPerSec: null,
+            stepIndex: backend === 'cuda' ? 2 : 1,
+            stepCount: backend === 'cuda' ? 2 : 1,
+            message: null,
+          };
           appendAudit('user', 'llama.binary.install', rec.assetName, 'ok', `backend=${backend}`);
           saveState(state);
           return structuredClone(rec);

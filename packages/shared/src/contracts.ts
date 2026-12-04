@@ -482,6 +482,37 @@ export const LlamaBinaryStatusSchema = z.object({
 });
 export type LlamaBinaryStatus = z.infer<typeof LlamaBinaryStatusSchema>;
 
+export const LlamaInstallStageSchema = z.enum([
+  'idle',
+  'checking',
+  'downloading_binary',
+  'verifying_binary',
+  'extracting_binary',
+  'downloading_cudart',
+  'verifying_cudart',
+  'extracting_cudart',
+  'finalizing',
+  'completed',
+  'error',
+]);
+export type LlamaInstallStage = z.infer<typeof LlamaInstallStageSchema>;
+
+export const LlamaInstallProgressSchema = z.object({
+  active: z.boolean(),
+  backend: LlamaBackendSchema.nullable(),
+  versionTag: z.string().nullable(),
+  stage: LlamaInstallStageSchema,
+  assetName: z.string().nullable(),
+  downloadedBytes: z.number().int().nonnegative(),
+  totalBytes: z.number().int().nonnegative().nullable(),
+  percent: z.number().min(0).max(100),
+  speedBytesPerSec: z.number().nonnegative().nullable(),
+  stepIndex: z.number().int().nonnegative(),
+  stepCount: z.number().int().nonnegative(),
+  message: z.string().nullable(),
+});
+export type LlamaInstallProgress = z.infer<typeof LlamaInstallProgressSchema>;
+
 export const LlamaModelRoleSchema = z.enum(['chat', 'embedding', 'vision', 'custom']);
 export type LlamaModelRole = z.infer<typeof LlamaModelRoleSchema>;
 
