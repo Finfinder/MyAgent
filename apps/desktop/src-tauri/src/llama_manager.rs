@@ -17,7 +17,7 @@ use crate::scrubber::SecretScrubber;
 use crate::telemetry::HardwareTelemetry;
 
 const LLAMA_CPP_RELEASES_API: &str =
-    "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest";
+    "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10";
 const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB safety cap
 const MAX_EXTRACTED_FILES: usize = 512;
 const MAX_EXTRACTED_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB safety cap
@@ -187,11 +187,13 @@ pub struct ReleaseAssetMeta {
 pub struct ReleaseCatalogMeta {
     pub tag_name: String,
     #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
     pub assets: Vec<ReleaseAssetMeta>,
 }
 
 pub trait ReleaseFetcher: Send + Sync {
-    fn fetch_latest_release(&self) -> Result<ReleaseCatalogMeta, LlamaError>;
+    fn fetch_recent_releases(&self) -> Result<Vec<ReleaseCatalogMeta>, LlamaError>;
     fn fetch_text(&self, url: &str) -> Result<String, LlamaError>;
     fn download_to_file(&self, url: &str, dest: &Path) -> Result<String, LlamaError>;
 }
@@ -202,8 +204,8 @@ impl GithubReleaseFetcher {
     fn build_client() -> Result<reqwest::Client, LlamaError> {
         reqwest::Client::builder()
             .user_agent("MyAgent/0.3.0")
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(300))
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| LlamaError::Network(e.to_string()))
     }
@@ -223,7 +225,7 @@ impl GithubReleaseFetcher {
 }
 
 impl ReleaseFetcher for GithubReleaseFetcher {
-    fn fetch_latest_release(&self) -> Result<ReleaseCatalogMeta, LlamaError> {
+    fn fetch_recent_releases(&self) -> Result<Vec<ReleaseCatalogMeta>, LlamaError> {
         Self::validate_download_url(LLAMA_CPP_RELEASES_API)?;
         let client = Self::build_client()?;
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -243,9 +245,11 @@ impl ReleaseFetcher for GithubReleaseFetcher {
                     resp.status()
                 )));
             }
-            resp.json::<ReleaseCatalogMeta>()
+            let releases = resp
+                .json::<Vec<ReleaseCatalogMeta>>()
                 .await
-                .map_err(|e| LlamaError::Network(format!("invalid release JSON: {e}")))
+                .map_err(|e| LlamaError::Network(format!("invalid release JSON: {e}")))?;
+            Ok(releases.into_iter().filter(|r| !r.draft).collect())
         })
     }
 
@@ -434,6 +438,47 @@ pub fn select_release_asset(
             .map(|a| (*a).clone()),
         _ => None,
     }
+}
+
+/// Selects the companion `cudart-llama-*` runtime archive matching a primary CUDA binary archive
+/// (e.g. `llama-b12973-bin-win-cuda-12.4-x64.zip` -> `cudart-llama-bin-win-cuda-12.4-x64.zip`).
+pub fn select_companion_cudart_asset(
+    release: &ReleaseCatalogMeta,
+    primary_asset: &ReleaseAssetMeta,
+) -> Option<ReleaseAssetMeta> {
+    let lower_primary = primary_asset.name.to_ascii_lowercase();
+    let (_, bin_suffix) = lower_primary.split_once("-bin-")?;
+    if !bin_suffix.contains("cuda") {
+        return None;
+    }
+    let expected_tail = format!("-bin-{bin_suffix}");
+    release
+        .assets
+        .iter()
+        .find(|a| {
+            let l = a.name.to_ascii_lowercase();
+            l.starts_with("cudart-") && l.ends_with(&expected_tail)
+        })
+        .cloned()
+}
+
+/// Finds the newest non-draft release containing a matching precompiled asset for `(os, arch, backend)`.
+/// Skips source-only releases (e.g. `v1.1.0`) and incomplete builds still uploading assets.
+pub fn select_release_with_asset(
+    releases: &[ReleaseCatalogMeta],
+    os: &str,
+    arch: &str,
+    backend: &str,
+) -> Option<(ReleaseCatalogMeta, ReleaseAssetMeta)> {
+    for rel in releases {
+        if rel.draft || rel.assets.is_empty() {
+            continue;
+        }
+        if let Some(asset) = select_release_asset(rel, os, arch, backend) {
+            return Some((rel.clone(), asset));
+        }
+    }
+    None
 }
 
 fn normalize_sha256_digest(raw: &str) -> Option<String> {
@@ -642,6 +687,23 @@ fn extract_tar_gz_safely(archive_path: &Path, dest_dir: &Path) -> Result<(), Lla
         out_file.flush()?;
     }
     Ok(())
+}
+
+fn extract_archive_by_name(
+    asset_name: &str,
+    archive_path: &Path,
+    dest_dir: &Path,
+) -> Result<(), LlamaError> {
+    let lower_asset = asset_name.to_ascii_lowercase();
+    if lower_asset.ends_with(".zip") {
+        extract_zip_safely(archive_path, dest_dir)
+    } else if lower_asset.ends_with(".tar.gz") || lower_asset.ends_with(".tgz") {
+        extract_tar_gz_safely(archive_path, dest_dir)
+    } else {
+        Err(LlamaError::Archive(format!(
+            "unsupported archive format: {asset_name}"
+        )))
+    }
 }
 
 fn find_llama_server_binary(root: &Path) -> Option<PathBuf> {
@@ -969,12 +1031,22 @@ impl LlamaManager {
         })
     }
 
-    /// Queries the latest `ggml-org/llama.cpp` GitHub release for the given backend without holding `db_conn`.
+    /// Queries recent `ggml-org/llama.cpp` GitHub releases (including `bXXXXX` binary builds)
+    /// and selects the latest release containing a precompiled asset for `backend` without holding `db_conn`.
     pub fn check_updates_shared(
         &self,
         db_conn: &Mutex<Connection>,
         backend: &str,
     ) -> Result<LlamaReleaseInfo, LlamaError> {
+        let (info, _, _) = self.resolve_release_and_assets_shared(db_conn, backend)?;
+        Ok(info)
+    }
+
+    fn resolve_release_and_assets_shared(
+        &self,
+        db_conn: &Mutex<Connection>,
+        backend: &str,
+    ) -> Result<(LlamaReleaseInfo, ReleaseCatalogMeta, ReleaseAssetMeta), LlamaError> {
         if !matches!(backend, "cuda" | "vulkan" | "rocm" | "metal" | "cpu") {
             return Err(LlamaError::InvalidInput(format!(
                 "unsupported llama-server backend: {backend}"
@@ -993,20 +1065,25 @@ impl LlamaManager {
             .optional()?
         };
 
-        let release = self.fetcher.fetch_latest_release()?;
-        let asset = select_release_asset(
-            &release,
+        let releases = self.fetcher.fetch_recent_releases()?;
+        let (release, asset) = select_release_with_asset(
+            &releases,
             std::env::consts::OS,
             std::env::consts::ARCH,
             backend,
         )
         .ok_or_else(|| {
+            let tags: Vec<&str> = releases
+                .iter()
+                .take(5)
+                .map(|r| r.tag_name.as_str())
+                .collect();
             LlamaError::NotFound(format!(
-                "no precompiled llama-server asset for {}/{}/{} in release {}",
+                "no precompiled llama-server asset for {}/{}/{} in recent releases [{}]",
                 std::env::consts::OS,
                 std::env::consts::ARCH,
                 backend,
-                release.tag_name
+                tags.join(", ")
             ))
         })?;
 
@@ -1015,9 +1092,9 @@ impl LlamaManager {
 
         let info = LlamaReleaseInfo {
             backend: backend.to_string(),
-            version_tag: release.tag_name,
-            asset_name: asset.name,
-            download_url: asset.browser_download_url,
+            version_tag: release.tag_name.clone(),
+            asset_name: asset.name.clone(),
+            download_url: asset.browser_download_url.clone(),
             expected_sha256,
             size_bytes: asset.size,
             update_available,
@@ -1026,17 +1103,19 @@ impl LlamaManager {
         if let Ok(mut guard) = self.cached_release.lock() {
             *guard = Some(info.clone());
         }
-        Ok(info)
+        Ok((info, release, asset))
     }
 
-    /// Downloads, SHA-256 verifies, safely extracts, and registers a hardware-matched `llama-server` binary.
+    /// Downloads, SHA-256 verifies, safely extracts (including companion `cudart` runtime DLLs for CUDA),
+    /// and registers a hardware-matched `llama-server` binary.
     /// Does NOT hold `db_conn` across network or extraction I/O.
     pub fn install_or_update_binary_shared(
         &self,
         db_conn: &Mutex<Connection>,
         backend: &str,
     ) -> Result<LlamaBinaryRecord, LlamaError> {
-        let release_info = self.check_updates_shared(db_conn, backend)?;
+        let (release_info, release_meta, primary_asset) =
+            self.resolve_release_and_assets_shared(db_conn, backend)?;
         let expected_sha256 = release_info.expected_sha256.clone().ok_or_else(|| {
             LlamaError::VerificationFailed(format!(
                 "refusing unverified download: release {} asset '{}' has no SHA-256 digest",
@@ -1049,17 +1128,19 @@ impl LlamaManager {
 
         let run_uuid = Uuid::new_v4().simple().to_string();
         let archive_tmp = backend_dir.join(format!(".download-{run_uuid}.tmp"));
+        let cudart_tmp = backend_dir.join(format!(".cudart-{run_uuid}.tmp"));
         let staging_dir = backend_dir.join(format!(".staging-{run_uuid}"));
         fs::create_dir_all(&staging_dir)?;
 
-        struct TempCleanup(PathBuf, PathBuf);
+        struct TempCleanup(PathBuf, PathBuf, PathBuf);
         impl Drop for TempCleanup {
             fn drop(&mut self) {
                 let _ = fs::remove_file(&self.0);
-                let _ = fs::remove_dir_all(&self.1);
+                let _ = fs::remove_file(&self.1);
+                let _ = fs::remove_dir_all(&self.2);
             }
         }
-        let _cleanup = TempCleanup(archive_tmp.clone(), staging_dir.clone());
+        let _cleanup = TempCleanup(archive_tmp.clone(), cudart_tmp.clone(), staging_dir.clone());
 
         let actual_sha256 = self
             .fetcher
@@ -1071,16 +1152,32 @@ impl LlamaManager {
             )));
         }
 
-        let lower_asset = release_info.asset_name.to_ascii_lowercase();
-        if lower_asset.ends_with(".zip") {
-            extract_zip_safely(&archive_tmp, &staging_dir)?;
-        } else if lower_asset.ends_with(".tar.gz") || lower_asset.ends_with(".tgz") {
-            extract_tar_gz_safely(&archive_tmp, &staging_dir)?;
-        } else {
-            return Err(LlamaError::Archive(format!(
-                "unsupported archive format: {}",
-                release_info.asset_name
-            )));
+        extract_archive_by_name(&release_info.asset_name, &archive_tmp, &staging_dir)?;
+
+        // For CUDA builds, also download, SHA-256 verify, and extract matching `cudart` runtime DLLs/SOs
+        // into the same folder so `llama-server` works out-of-the-box without a full CUDA Toolkit install.
+        if backend == "cuda" {
+            if let Some(cudart_asset) = select_companion_cudart_asset(&release_meta, &primary_asset)
+            {
+                let cudart_expected_sha =
+                    resolve_expected_sha256(self.fetcher.as_ref(), &release_meta, &cudart_asset)
+                        .ok_or_else(|| {
+                            LlamaError::VerificationFailed(format!(
+                                "companion CUDA runtime '{}' has no SHA-256 digest",
+                                cudart_asset.name
+                            ))
+                        })?;
+                let cudart_actual_sha = self
+                    .fetcher
+                    .download_to_file(&cudart_asset.browser_download_url, &cudart_tmp)?;
+                if !cudart_actual_sha.eq_ignore_ascii_case(&cudart_expected_sha) {
+                    return Err(LlamaError::VerificationFailed(format!(
+                        "SHA-256 mismatch for {}: expected {}, got {}",
+                        cudart_asset.name, cudart_expected_sha, cudart_actual_sha
+                    )));
+                }
+                extract_archive_by_name(&cudart_asset.name, &cudart_tmp, &staging_dir)?;
+            }
         }
 
         let staged_binary = find_llama_server_binary(&staging_dir).ok_or_else(|| {
@@ -1976,22 +2073,26 @@ mod tests {
     }
 
     struct MockReleaseFetcher {
-        release: ReleaseCatalogMeta,
-        archive_bytes: Vec<u8>,
+        releases: Vec<ReleaseCatalogMeta>,
+        archives_by_url: HashMap<String, Vec<u8>>,
     }
 
     impl ReleaseFetcher for MockReleaseFetcher {
-        fn fetch_latest_release(&self) -> Result<ReleaseCatalogMeta, LlamaError> {
-            Ok(self.release.clone())
+        fn fetch_recent_releases(&self) -> Result<Vec<ReleaseCatalogMeta>, LlamaError> {
+            Ok(self.releases.clone())
         }
 
         fn fetch_text(&self, _url: &str) -> Result<String, LlamaError> {
             Ok(String::new())
         }
 
-        fn download_to_file(&self, _url: &str, dest: &Path) -> Result<String, LlamaError> {
-            fs::write(dest, &self.archive_bytes)?;
-            Ok(hex::encode(Sha256::digest(&self.archive_bytes)))
+        fn download_to_file(&self, url: &str, dest: &Path) -> Result<String, LlamaError> {
+            let bytes = self
+                .archives_by_url
+                .get(url)
+                .ok_or_else(|| LlamaError::Network(format!("unexpected test URL: {url}")))?;
+            fs::write(dest, bytes)?;
+            Ok(hex::encode(Sha256::digest(bytes)))
         }
     }
 
@@ -2051,46 +2152,63 @@ mod tests {
             "cpu"
         );
 
+        let source_only = ReleaseCatalogMeta {
+            tag_name: "v1.1.0".to_string(),
+            draft: false,
+            assets: vec![],
+        };
         let release = ReleaseCatalogMeta {
-            tag_name: "b5000".to_string(),
+            tag_name: "b12973".to_string(),
+            draft: false,
             assets: vec![
                 ReleaseAssetMeta {
-                    name: "llama-b5000-bin-win-cuda-12.4-x64.zip".to_string(),
-                    browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b5000/llama-b5000-bin-win-cuda-12.4-x64.zip".to_string(),
-                    size: 120_000_000,
+                    name: "cudart-llama-bin-win-cuda-12.4-x64.zip".to_string(),
+                    browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b12973/cudart-llama-bin-win-cuda-12.4-x64.zip".to_string(),
+                    size: 391_000_000,
                     digest: None,
                 },
                 ReleaseAssetMeta {
-                    name: "llama-b5000-bin-win-vulkan-x64.zip".to_string(),
-                    browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b5000/llama-b5000-bin-win-vulkan-x64.zip".to_string(),
+                    name: "llama-b12973-bin-win-cuda-12.4-x64.zip".to_string(),
+                    browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b12973/llama-b12973-bin-win-cuda-12.4-x64.zip".to_string(),
+                    size: 375_000_000,
+                    digest: None,
+                },
+                ReleaseAssetMeta {
+                    name: "llama-b12973-bin-win-vulkan-x64.zip".to_string(),
+                    browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b12973/llama-b12973-bin-win-vulkan-x64.zip".to_string(),
                     size: 40_000_000,
                     digest: None,
                 },
                 ReleaseAssetMeta {
-                    name: "llama-b5000-bin-win-hip-radeon-x64.zip".to_string(),
-                    browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b5000/llama-b5000-bin-win-hip-radeon-x64.zip".to_string(),
-                    size: 90_000_000,
+                    name: "llama-b12973-bin-win-rocm-10.0-x64.zip".to_string(),
+                    browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b12973/llama-b12973-bin-win-rocm-10.0-x64.zip".to_string(),
+                    size: 314_000_000,
                     digest: None,
                 },
                 ReleaseAssetMeta {
-                    name: "llama-b5000-bin-win-cpu-x64.zip".to_string(),
-                    browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b5000/llama-b5000-bin-win-cpu-x64.zip".to_string(),
+                    name: "llama-b12973-bin-win-cpu-x64.zip".to_string(),
+                    browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b12973/llama-b12973-bin-win-cpu-x64.zip".to_string(),
                     size: 25_000_000,
                     digest: None,
                 },
                 ReleaseAssetMeta {
-                    name: "llama-b5000-bin-macos-arm64.zip".to_string(),
-                    browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b5000/llama-b5000-bin-macos-arm64.zip".to_string(),
-                    size: 30_000_000,
+                    name: "llama-b12973-bin-macos-arm64.tar.gz".to_string(),
+                    browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b12973/llama-b12973-bin-macos-arm64.tar.gz".to_string(),
+                    size: 17_000_000,
                     digest: None,
                 },
             ],
         };
 
-        assert!(select_release_asset(&release, "windows", "x86_64", "cuda")
-            .unwrap()
-            .name
-            .contains("cuda-12.4"));
+        // Must skip source-only `v1.1.0` and select `b12973` + companion `cudart` runtime
+        let (picked_rel, cuda_asset) =
+            select_release_with_asset(&[source_only, release.clone()], "windows", "x86_64", "cuda")
+                .unwrap();
+        assert_eq!(picked_rel.tag_name, "b12973");
+        assert!(cuda_asset.name.contains("cuda-12.4"));
+        let companion = select_companion_cudart_asset(&picked_rel, &cuda_asset).unwrap();
+        assert_eq!(companion.name, "cudart-llama-bin-win-cuda-12.4-x64.zip");
+
         assert!(
             select_release_asset(&release, "windows", "x86_64", "vulkan")
                 .unwrap()
@@ -2100,7 +2218,7 @@ mod tests {
         assert!(select_release_asset(&release, "windows", "x86_64", "rocm")
             .unwrap()
             .name
-            .contains("hip-radeon"));
+            .contains("rocm"));
         assert!(select_release_asset(&release, "windows", "x86_64", "cpu")
             .unwrap()
             .name
@@ -2119,64 +2237,96 @@ mod tests {
         } else {
             "llama-server"
         };
-        let asset_name = if cfg!(target_os = "windows") {
-            "llama-b5000-bin-win-vulkan-x64.zip"
+        let (backend, asset_name, cudart_name) = if cfg!(target_os = "windows") {
+            (
+                "cuda",
+                "llama-b12973-bin-win-cuda-12.4-x64.zip",
+                Some("cudart-llama-bin-win-cuda-12.4-x64.zip"),
+            )
         } else if cfg!(target_os = "macos") {
-            "llama-b5000-bin-macos-arm64.zip"
+            ("metal", "llama-b12973-bin-macos-arm64.zip", None)
         } else {
-            "llama-b5000-bin-ubuntu-vulkan-x64.zip"
-        };
-        let backend = if cfg!(target_os = "macos") {
-            "metal"
-        } else {
-            "vulkan"
+            ("vulkan", "llama-b12973-bin-ubuntu-vulkan-x64.zip", None)
         };
 
-        // 1. Valid archive with matching SHA-256 installs cleanly
+        let url_good =
+            format!("https://github.com/ggml-org/llama.cpp/releases/download/b12973/{asset_name}");
         let (good_zip, good_sha) = build_test_zip(&[(bin_name, b"fake-llama-binary-v1")]);
+        let mut good_assets = vec![ReleaseAssetMeta {
+            name: asset_name.to_string(),
+            browser_download_url: url_good.clone(),
+            size: good_zip.len() as u64,
+            digest: Some(format!("sha256:{good_sha}")),
+        }];
+        let mut good_archives = HashMap::from([(url_good, good_zip)]);
+
+        if let Some(cudart) = cudart_name {
+            let cudart_url =
+                format!("https://github.com/ggml-org/llama.cpp/releases/download/b12973/{cudart}");
+            let (cudart_zip, cudart_sha) =
+                build_test_zip(&[("cudart64_12.dll", b"fake-cudart-dll")]);
+            good_assets.push(ReleaseAssetMeta {
+                name: cudart.to_string(),
+                browser_download_url: cudart_url.clone(),
+                size: cudart_zip.len() as u64,
+                digest: Some(format!("sha256:{cudart_sha}")),
+            });
+            good_archives.insert(cudart_url, cudart_zip);
+        }
+
+        // 1. Skips source-only `v1.1.0`, verifies SHA-256 of primary + companion `cudart`, installs cleanly
         let mgr_good = LlamaManager::with_fetcher(
             &env.data_dir,
             Box::new(MockReleaseFetcher {
-                release: ReleaseCatalogMeta {
-                    tag_name: "b5000".to_string(),
-                    assets: vec![ReleaseAssetMeta {
-                        name: asset_name.to_string(),
-                        browser_download_url: format!(
-                            "https://github.com/ggml-org/llama.cpp/releases/download/b5000/{asset_name}"
-                        ),
-                        size: good_zip.len() as u64,
-                        digest: Some(format!("sha256:{good_sha}")),
-                    }],
-                },
-                archive_bytes: good_zip,
+                releases: vec![
+                    ReleaseCatalogMeta {
+                        tag_name: "v1.1.0".to_string(),
+                        draft: false,
+                        assets: vec![],
+                    },
+                    ReleaseCatalogMeta {
+                        tag_name: "b12973".to_string(),
+                        draft: false,
+                        assets: good_assets,
+                    },
+                ],
+                archives_by_url: good_archives,
             }),
         );
 
         let installed = mgr_good
             .install_or_update_binary_shared(&env.db_conn, backend)
             .unwrap();
-        assert_eq!(installed.version_tag, "b5000");
+        assert_eq!(installed.version_tag, "b12973");
         assert_eq!(installed.sha256, good_sha);
         assert!(installed.exists_on_disk);
-        assert!(Path::new(&installed.binary_path).is_file());
+        let bin_path = Path::new(&installed.binary_path);
+        assert!(bin_path.is_file());
+        if cudart_name.is_some() {
+            assert!(
+                bin_path.parent().unwrap().join("cudart64_12.dll").is_file(),
+                "companion CUDA runtime DLL must be extracted alongside llama-server.exe"
+            );
+        }
 
         // 2. Tampered SHA-256 MUST fail closed
+        let url_bad =
+            format!("https://github.com/ggml-org/llama.cpp/releases/download/b12974/{asset_name}");
         let (bad_zip, _) = build_test_zip(&[(bin_name, b"tampered-binary")]);
         let mgr_bad_sha = LlamaManager::with_fetcher(
             &env.data_dir,
             Box::new(MockReleaseFetcher {
-                release: ReleaseCatalogMeta {
-                    tag_name: "b5001".to_string(),
+                releases: vec![ReleaseCatalogMeta {
+                    tag_name: "b12974".to_string(),
+                    draft: false,
                     assets: vec![ReleaseAssetMeta {
                         name: asset_name.to_string(),
-                        browser_download_url: format!(
-                            "https://github.com/ggml-org/llama.cpp/releases/download/b5001/{asset_name}"
-                        ),
+                        browser_download_url: url_bad.clone(),
                         size: bad_zip.len() as u64,
                         digest: Some(format!("sha256:{}", "a".repeat(64))),
                     }],
-                },
-                archive_bytes: bad_zip,
+                }],
+                archives_by_url: HashMap::from([(url_bad, bad_zip)]),
             }),
         );
         assert!(matches!(
@@ -2185,23 +2335,24 @@ mod tests {
         ));
 
         // 3. Zip-Slip path traversal archive MUST be rejected!
+        let url_slip =
+            format!("https://github.com/ggml-org/llama.cpp/releases/download/b12975/{asset_name}");
         let (slip_zip, slip_sha) =
             build_test_zip(&[("../escaped.exe", b"evil"), (bin_name, b"fake-llama")]);
         let mgr_slip = LlamaManager::with_fetcher(
             &env.data_dir,
             Box::new(MockReleaseFetcher {
-                release: ReleaseCatalogMeta {
-                    tag_name: "b5002".to_string(),
+                releases: vec![ReleaseCatalogMeta {
+                    tag_name: "b12975".to_string(),
+                    draft: false,
                     assets: vec![ReleaseAssetMeta {
                         name: asset_name.to_string(),
-                        browser_download_url: format!(
-                            "https://github.com/ggml-org/llama.cpp/releases/download/b5002/{asset_name}"
-                        ),
+                        browser_download_url: url_slip.clone(),
                         size: slip_zip.len() as u64,
                         digest: Some(format!("sha256:{slip_sha}")),
                     }],
-                },
-                archive_bytes: slip_zip,
+                }],
+                archives_by_url: HashMap::from([(url_slip, slip_zip)]),
             }),
         );
         assert!(matches!(
