@@ -88,7 +88,9 @@ function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-function buildLocalDetailFallback(local: LocalModelRecord): HfModelDetail {
+function buildLocalDetailFallback(variants: LocalModelRecord[]): HfModelDetail {
+  const local = variants[0]!;
+  const totalSize = variants.reduce((sum, v) => sum + v.sizeBytes, 0);
   return {
     summary: {
       id: local.repoId,
@@ -109,27 +111,25 @@ function buildLocalDetailFallback(local: LocalModelRecord): HfModelDetail {
       isGated: false,
       isPrivate: false,
       onDevice: true,
-      isPinned: local.isPinned,
-      localSizeBytes: local.sizeBytes,
+      isPinned: variants.some((v) => v.isPinned),
+      localSizeBytes: totalSize,
     },
-    quantizations: [
-      {
-        id: local.quantTag,
-        filename: local.localPath.split(/[\\/]/).pop() ?? local.localPath,
-        quantTag: local.quantTag,
-        format: local.format,
-        sizeBytes: local.sizeBytes,
-        partFilenames: local.partPaths.length > 0 ? local.partPaths : [local.localPath],
-        partCount: Math.max(1, local.partPaths.length),
-        sha256: local.sha256,
-        vramEstimateGb: Number(((local.sizeBytes / 1024 ** 3) * 1.15).toFixed(2)),
-        ramEstimateGb: Number(((local.sizeBytes / 1024 ** 3) * 1.25).toFixed(2)),
-        fitStatus: 'fits_vram',
-        onDevice: true,
-        localPath: local.localPath,
-        mmprojFilename: local.mmprojPath,
-      },
-    ],
+    quantizations: variants.map((v) => ({
+      id: v.quantTag,
+      filename: v.localPath.split(/[\\/]/).pop() ?? v.localPath,
+      quantTag: v.quantTag,
+      format: v.format,
+      sizeBytes: v.sizeBytes,
+      partFilenames: v.partPaths.length > 0 ? v.partPaths : [v.localPath],
+      partCount: Math.max(1, v.partPaths.length),
+      sha256: v.sha256,
+      vramEstimateGb: Number(((v.sizeBytes / 1024 ** 3) * 1.15).toFixed(2)),
+      ramEstimateGb: Number(((v.sizeBytes / 1024 ** 3) * 1.25).toFixed(2)),
+      fitStatus: 'fits_vram',
+      onDevice: true,
+      localPath: v.localPath,
+      mmprojFilename: v.mmprojPath,
+    })),
     readmeMarkdown: '',
     defaultQuantId: local.quantTag,
   };
@@ -304,10 +304,10 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
 
   // Load detail pane for selected Discover model or On Device model
   const loadModelDetail = useCallback(
-    async (repoId: string, fallbackLocal?: LocalModelRecord | null) => {
+    async (repoId: string, fallbackVariants?: LocalModelRecord[]) => {
       if (!isTauriRuntime()) return;
-      if (repoId.startsWith('local/') && fallbackLocal) {
-        const localDet = buildLocalDetailFallback(fallbackLocal);
+      if (repoId.startsWith('local/') && fallbackVariants && fallbackVariants.length > 0) {
+        const localDet = buildLocalDetailFallback(fallbackVariants);
         setDetail(localDet);
         setSelectedQuantId(localDet.defaultQuantId);
         return;
@@ -319,8 +319,8 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
         setDetail(parsed);
         setSelectedQuantId(parsed.defaultQuantId ?? parsed.quantizations[0]?.id ?? null);
       } catch (err) {
-        if (fallbackLocal) {
-          const localDet = buildLocalDetailFallback(fallbackLocal);
+        if (fallbackVariants && fallbackVariants.length > 0) {
+          const localDet = buildLocalDetailFallback(fallbackVariants);
           setDetail(localDet);
           setSelectedQuantId(localDet.defaultQuantId);
         } else {
@@ -335,8 +335,10 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
 
   useEffect(() => {
     if (hubTab === 'discover' && selectedRepoId) {
-      const localMatch = localModels.find((m) => m.repoId === selectedRepoId) ?? null;
-      void loadModelDetail(selectedRepoId, localMatch);
+      const localMatches = localModels.filter(
+        (m) => m.repoId.toLowerCase() === selectedRepoId.toLowerCase(),
+      );
+      void loadModelDetail(selectedRepoId, localMatches);
     }
   }, [hubTab, selectedRepoId, loadModelDetail]);
 
@@ -348,7 +350,10 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
         if (activeLocal.id !== selectedLocalId) {
           setSelectedLocalId(activeLocal.id);
         }
-        void loadModelDetail(activeLocal.repoId, activeLocal);
+        const variants = localModels.filter(
+          (m) => m.repoId.toLowerCase() === activeLocal.repoId.toLowerCase(),
+        );
+        void loadModelDetail(activeLocal.repoId, variants);
       } else {
         setDetail(null);
       }
@@ -431,7 +436,7 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
     const wantsReasoning = filters.capabilities.includes('reasoning');
     const selectedModalities = filters.capabilities.filter((c) => c !== 'reasoning');
 
-    return localModels.filter((m) => {
+    const matched = localModels.filter((m) => {
       if (
         q &&
         !m.repoName.toLowerCase().includes(q) &&
@@ -462,6 +467,21 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
       }
       return true;
     });
+
+    // Group multiple downloaded quantizations of the same HF repository into one On-Device entry
+    // with combined disk size (just like Unsloth Desktop's On Device view).
+    const grouped = new Map<string, LocalModelRecord>();
+    for (const item of matched) {
+      const key = item.repoId.toLowerCase();
+      const existing = grouped.get(key);
+      if (!existing) {
+        grouped.set(key, { ...item });
+      } else {
+        existing.sizeBytes += item.sizeBytes;
+        existing.isPinned = existing.isPinned || item.isPinned;
+      }
+    }
+    return Array.from(grouped.values());
   }, [localModels, debouncedSearch, filters]);
 
   const pinnedLocals = useMemo(
@@ -1114,7 +1134,10 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
               type="button"
               role="tab"
               aria-selected={hubTab === 'on_device'}
-              onClick={() => setHubTab('on_device')}
+              onClick={() => {
+                setHubTab('on_device');
+                void refreshSlotsAndConfigs();
+              }}
               data-testid="hub-tab-on-device"
               className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition-colors ${
                 hubTab === 'on_device'
@@ -1123,7 +1146,7 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
               }`}
             >
               {t('models:hub.onDeviceTab')}
-              {localModels.length > 0 && (
+              {orderedLocalModels.length > 0 && (
                 <span
                   className={`rounded-full px-1.5 py-0.2 text-[10px] ${
                     hubTab === 'on_device'
@@ -1131,7 +1154,7 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
                       : 'bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'
                   }`}
                 >
-                  {localModels.length}
+                  {orderedLocalModels.length}
                 </span>
               )}
             </button>

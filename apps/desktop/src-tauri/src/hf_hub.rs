@@ -346,6 +346,8 @@ pub struct RawHfSafetensorsMeta {
 pub struct RawHfModelItem {
     pub id: String,
     #[serde(default)]
+    pub sha: Option<String>,
+    #[serde(default)]
     pub author: Option<String>,
     #[serde(default, rename = "pipeline_tag")]
     pub pipeline_tag: Option<String>,
@@ -1510,6 +1512,7 @@ impl HfHubManager {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
             rusqlite::params![HF_DOWNLOAD_SETTINGS_KEY, json],
         )?;
+        let _ = self.sync_local_models_from_disk(conn);
         Ok(normalized)
     }
 
@@ -1731,8 +1734,9 @@ impl HfHubManager {
             let conn = db_conn
                 .lock()
                 .map_err(|e| HfHubError::Database(e.to_string()))?;
+            let _ = self.sync_local_models_from_disk(&conn);
             let tok = Self::resolve_hf_token(&conn, vault)?;
-            let locals = self.list_local_models(&conn)?;
+            let locals = self.list_local_models_raw(&conn)?;
             (tok, locals)
         };
 
@@ -1902,8 +1906,9 @@ impl HfHubManager {
             let conn = db_conn
                 .lock()
                 .map_err(|e| HfHubError::Database(e.to_string()))?;
+            let _ = self.sync_local_models_from_disk(&conn);
             let tok = Self::resolve_hf_token(&conn, vault)?;
-            let locals = self.list_local_models(&conn)?;
+            let locals = self.list_local_models_raw(&conn)?;
             let matching: Vec<LocalModelRecord> = locals
                 .into_iter()
                 .filter(|m| m.repo_id.eq_ignore_ascii_case(repo_id))
@@ -2141,10 +2146,37 @@ impl HfHubManager {
             }
         }
 
-        let safe_repo_folder = repo_id.replace('/', "--");
+        let raw_info = self.client.get_model_info(repo_id, token_str).ok();
+        let commit_sha = raw_info
+            .as_ref()
+            .and_then(|i| i.sha.as_deref())
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 64
+                    && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            })
+            .unwrap_or("main")
+            .to_string();
+
+        // Save in official Hugging Face Hub cache layout:
+        // <models_dir>/models--<author>--<repoName>/refs/main
+        // <models_dir>/models--<author>--<repoName>/snapshots/<commit_sha>/<rel_filename>
+        let safe_repo_folder = format!("models--{}", repo_id.replace('/', "--"));
         let models_root = PathBuf::from(&settings.models_dir);
-        let dest_dir = models_root.join(&safe_repo_folder);
+        let repo_cache_dir = models_root.join(&safe_repo_folder);
+        let refs_dir = repo_cache_dir.join("refs");
+        let dest_dir = repo_cache_dir.join("snapshots").join(&commit_sha);
+        fs::create_dir_all(&refs_dir)?;
         fs::create_dir_all(&dest_dir)?;
+        let _ = fs::write(refs_dir.join("main"), format!("{commit_sha}\n"));
+        let cache_tag = models_root.join("CACHEDIR.TAG");
+        if !cache_tag.exists() {
+            let _ = fs::write(
+                &cache_tag,
+                "Signature: 8a477f597d28d172789f06886806bc55\n# Created by MyAgent Hugging Face cache manager.\n",
+            );
+        }
 
         let mut all_files = quant.part_filenames.clone();
         let has_mmproj = quant.mmproj_filename.is_some();
@@ -2193,8 +2225,17 @@ impl HfHubManager {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .ok_or_else(|| HfHubError::InvalidInput(rel_filename.clone()))?;
-            let final_path = dest_dir.join(leaf_name);
-            let part_path = dest_dir.join(format!("{leaf_name}.part"));
+            // Preserve exact HF repository relative path inside snapshots/<sha>/ (e.g. UD-Q4_K_M/model-00001-of-00002.gguf)
+            let mut final_path = dest_dir.clone();
+            for comp in rel_filename.split('/') {
+                if !comp.is_empty() {
+                    final_path.push(comp);
+                }
+            }
+            if let Some(parent) = final_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let part_path = PathBuf::from(format!("{}.part", final_path.display()));
             let expected_sha = lfs_sha_by_file.get(rel_filename).cloned();
 
             let is_mmproj_file = has_mmproj && idx == all_files.len() - 1;
@@ -2488,6 +2529,7 @@ impl HfHubManager {
 
         let pseudo_item = RawHfModelItem {
             id: format!("local/{stem}"),
+            sha: None,
             author: Some("local".to_string()),
             pipeline_tag: Some("text-generation".to_string()),
             tags: vec!["gguf".to_string()],
@@ -2539,6 +2581,11 @@ impl HfHubManager {
     }
 
     pub fn list_local_models(&self, conn: &Connection) -> Result<Vec<LocalModelRecord>, HfHubError> {
+        let _ = self.sync_local_models_from_disk(conn);
+        self.list_local_models_raw(conn)
+    }
+
+    fn list_local_models_raw(&self, conn: &Connection) -> Result<Vec<LocalModelRecord>, HfHubError> {
         let mut stmt = conn.prepare(
             "SELECT id, repo_id, repo_name, author, verified_author, quant_tag, format,
                     pipeline_tag, capabilities_json, params_billions, context_length, license,
@@ -2555,19 +2602,237 @@ impl HfHubManager {
         Ok(out)
     }
 
+    /// Scans `settings.models_dir` for official Hugging Face Hub cache repositories
+    /// (`models--<author>--<repo>/refs/main` + `snapshots/<sha>/**/*.gguf`), legacy
+    /// `<author>--<repo>/*.gguf` folders, and loose `.gguf` files, upserting them into
+    /// `local_models` (preserving `is_pinned`) and pruning entries whose files no longer exist.
+    pub fn sync_local_models_from_disk(&self, conn: &Connection) -> Result<usize, HfHubError> {
+        let settings = self.get_download_settings(conn)?;
+        let root = PathBuf::from(&settings.models_dir);
+        let mut discovered_paths: HashSet<String> = HashSet::new();
+        let mut upserted_count = 0_usize;
+
+        if root.is_dir() {
+            let entries = fs::read_dir(&root)?;
+            for entry in entries.flatten() {
+                let entry_path = entry.path();
+                let Ok(file_name_os) = entry.file_name().into_string() else {
+                    continue;
+                };
+
+                if entry_path.is_dir() {
+                    if let Some((author, repo_name, scan_root)) =
+                        resolve_repo_scan_root(&entry_path, &file_name_os)
+                    {
+                        let count = self.register_scanned_repo_dir(
+                            conn,
+                            &author,
+                            &repo_name,
+                            &scan_root,
+                            &mut discovered_paths,
+                        )?;
+                        upserted_count += count;
+                    }
+                } else if entry_path.is_file()
+                    && file_name_os.to_lowercase().ends_with(".gguf")
+                    && !file_name_os.to_lowercase().contains("mmproj")
+                {
+                    let size_bytes = fs::metadata(&entry_path).map(|m| m.len()).unwrap_or(0);
+                    if size_bytes == 0 {
+                        continue;
+                    }
+                    let path_str = normalize_display_path(&entry_path);
+                    let stem = file_name_os
+                        .strip_suffix(".gguf")
+                        .or_else(|| file_name_os.strip_suffix(".GGUF"))
+                        .unwrap_or(&file_name_os)
+                        .to_string();
+                    let quant_tag = extract_quant_tag(&file_name_os);
+                    let pseudo = RawHfModelItem {
+                        id: format!("local/{stem}"),
+                        sha: None,
+                        author: Some("local".to_string()),
+                        pipeline_tag: Some("text-generation".to_string()),
+                        tags: vec!["gguf".to_string()],
+                        likes: 0,
+                        downloads: 0,
+                        last_modified: None,
+                        created_at: None,
+                        gated: None,
+                        private: false,
+                        card_data: None,
+                        gguf: None,
+                        safetensors: None,
+                    };
+                    let caps = infer_capabilities(&stem, Some("text-generation"), &[]);
+                    let params = infer_params_billions(&pseudo);
+                    let ctx = infer_context_length(&pseudo);
+                    upsert_scanned_local_model(
+                        conn,
+                        &format!("local/{stem}"),
+                        &stem,
+                        "local",
+                        false,
+                        &quant_tag,
+                        "gguf",
+                        Some("text-generation"),
+                        &caps,
+                        params,
+                        ctx,
+                        &path_str,
+                        std::slice::from_ref(&path_str),
+                        None,
+                        size_bytes,
+                    )?;
+                    discovered_paths.insert(path_str);
+                    upserted_count += 1;
+                }
+            }
+        }
+
+        // Remove stale entries whose physical files no longer exist on disk
+        let existing = self.list_local_models_raw(conn)?;
+        for rec in existing {
+            if !discovered_paths.contains(&rec.local_path) && !Path::new(&rec.local_path).exists() {
+                let _ = conn.execute("DELETE FROM local_models WHERE id = ?1", [&rec.id]);
+            }
+        }
+
+        Ok(upserted_count)
+    }
+
+    fn register_scanned_repo_dir(
+        &self,
+        conn: &Connection,
+        author: &str,
+        repo_name: &str,
+        scan_root: &Path,
+        discovered_paths: &mut HashSet<String>,
+    ) -> Result<usize, HfHubError> {
+        let mut gguf_files: Vec<(String, PathBuf, u64)> = Vec::new();
+        collect_gguf_files_recursive(scan_root, scan_root, 0, &mut gguf_files);
+        if gguf_files.is_empty() {
+            return Ok(0);
+        }
+
+        let mut mmproj_candidates: Vec<(String, PathBuf)> = Vec::new();
+        let mut groups: BTreeMap<String, Vec<(String, PathBuf, u64)>> = BTreeMap::new();
+
+        for (rel, full_path, size) in gguf_files {
+            if size == 0 {
+                continue;
+            }
+            let lower = rel.to_lowercase();
+            if lower.contains("mmproj") {
+                mmproj_candidates.push((rel, full_path));
+                continue;
+            }
+            let key = split_group_key(&rel);
+            groups.entry(key).or_default().push((rel, full_path, size));
+        }
+
+        if groups.is_empty() {
+            return Ok(0);
+        }
+
+        mmproj_candidates.sort_by(|a, b| a.0.cmp(&b.0));
+        let preferred_mmproj = mmproj_candidates
+            .iter()
+            .find(|(r, _)| r.to_lowercase().contains("f16") || r.to_lowercase().contains("bf16"))
+            .or_else(|| mmproj_candidates.first())
+            .map(|(_, p)| normalize_display_path(p));
+
+        let repo_id = format!("{author}/{repo_name}");
+        let verified_author = VERIFIED_AUTHORS
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case(author));
+        let pseudo = RawHfModelItem {
+            id: repo_id.clone(),
+            sha: None,
+            author: Some(author.to_string()),
+            pipeline_tag: None,
+            tags: vec!["gguf".to_string()],
+            likes: 0,
+            downloads: 0,
+            last_modified: None,
+            created_at: None,
+            gated: None,
+            private: false,
+            card_data: None,
+            gguf: None,
+            safetensors: None,
+        };
+        let mut caps = infer_capabilities(&repo_id, None, &[]);
+        if preferred_mmproj.is_some() {
+            if !caps.iter().any(|c| c == "vision") {
+                caps.push("vision".to_string());
+            }
+            caps.retain(|c| c != "text");
+        }
+        let pipeline_tag = if caps.iter().any(|c| c == "image_gen") {
+            Some("text-to-image")
+        } else if caps.iter().any(|c| c == "video_gen") {
+            Some("text-to-video")
+        } else if caps.iter().any(|c| c == "embeddings") {
+            Some("feature-extraction")
+        } else if caps.iter().any(|c| c == "vision") {
+            Some("image-text-to-text")
+        } else {
+            Some("text-generation")
+        };
+        let params = infer_params_billions(&pseudo);
+        let ctx = infer_context_length(&pseudo);
+
+        let mut registered = 0_usize;
+        for (_group_key, mut parts) in groups {
+            parts.sort_by(|a, b| a.0.cmp(&b.0));
+            let Some((first_rel, first_path, _)) = parts.first() else {
+                continue;
+            };
+            let quant_tag = extract_quant_tag(first_rel);
+            let total_size: u64 = parts.iter().map(|(_, _, s)| *s).sum();
+            let part_paths: Vec<String> = parts
+                .iter()
+                .map(|(_, p, _)| normalize_display_path(p))
+                .collect();
+            let primary_path = normalize_display_path(first_path);
+
+            upsert_scanned_local_model(
+                conn,
+                &repo_id,
+                repo_name,
+                author,
+                verified_author,
+                &quant_tag,
+                "gguf",
+                pipeline_tag,
+                &caps,
+                params,
+                ctx,
+                &primary_path,
+                &part_paths,
+                preferred_mmproj.as_deref(),
+                total_size,
+            )?;
+            discovered_paths.insert(primary_path);
+            registered += 1;
+        }
+
+        Ok(registered)
+    }
+
     pub fn toggle_pin_local_model(
         &self,
         conn: &Connection,
         id: &str,
         pinned: bool,
     ) -> Result<LocalModelRecord, HfHubError> {
-        let changed = conn.execute(
-            "UPDATE local_models SET is_pinned = ?1, updated_at = datetime('now') WHERE id = ?2",
-            rusqlite::params![i64::from(pinned), id],
+        let existing =
+            load_local_model_by_id(conn, id)?.ok_or_else(|| HfHubError::NotFound(id.to_string()))?;
+        conn.execute(
+            "UPDATE local_models SET is_pinned = ?1, updated_at = datetime('now') WHERE LOWER(repo_id) = LOWER(?2) OR id = ?3",
+            rusqlite::params![i64::from(pinned), &existing.repo_id, id],
         )?;
-        if changed == 0 {
-            return Err(HfHubError::NotFound(id.to_string()));
-        }
         load_local_model_by_id(conn, id)?.ok_or_else(|| HfHubError::NotFound(id.to_string()))
     }
 
@@ -2595,15 +2860,29 @@ impl HfHubManager {
 
             for raw_path in files_to_remove {
                 let path = PathBuf::from(&raw_path);
-                if !path.exists() {
+                if !path.exists() && path.symlink_metadata().is_err() {
                     continue;
                 }
                 // Only delete physical files inside the managed models directory to avoid ever deleting arbitrary user files outside it
-                if let Ok(canon) = fs::canonicalize(&path) {
-                    if canon.starts_with(&managed_root) {
-                        let _ = fs::remove_file(&canon);
-                        let part = PathBuf::from(format!("{}.part", canon.display()));
-                        let _ = fs::remove_file(part);
+                let parent_canon = path
+                    .parent()
+                    .and_then(|p| fs::canonicalize(p).ok());
+                let inside_managed = parent_canon
+                    .as_ref()
+                    .is_some_and(|p| p.starts_with(&managed_root))
+                    || fs::canonicalize(&path)
+                        .is_ok_and(|c| c.starts_with(&managed_root));
+                if inside_managed {
+                    let _ = fs::remove_file(&path);
+                    let part = PathBuf::from(format!("{}.part", path.display()));
+                    let _ = fs::remove_file(part);
+                    // Clean up empty parent quant directory if inside managed_root
+                    if let Some(parent) = path.parent() {
+                        if let Ok(pc) = fs::canonicalize(parent) {
+                            if pc.starts_with(&managed_root) && pc != managed_root {
+                                let _ = fs::remove_dir(&pc);
+                            }
+                        }
                     }
                 }
             }
@@ -2735,6 +3014,169 @@ fn normalize_display_path(path: &Path) -> String {
         }
     }
     raw
+}
+
+/// Resolves `(author, repo_name, snapshot_or_repo_dir)` for either:
+/// 1) Official HF Hub cache layout: `models--<author>--<repo>/refs/main` -> `snapshots/<sha>`
+/// 2) Legacy flat layout: `<author>--<repo>`
+fn resolve_repo_scan_root(entry_path: &Path, dir_name: &str) -> Option<(String, String, PathBuf)> {
+    if let Some(rest) = dir_name.strip_prefix("models--") {
+        let mut parts = rest.splitn(2, "--");
+        let author = parts.next()?.trim();
+        let repo_name = parts.next()?.trim();
+        if author.is_empty() || repo_name.is_empty() {
+            return None;
+        }
+        let snapshots_dir = entry_path.join("snapshots");
+        if snapshots_dir.is_dir() {
+            // Prefer refs/main commit hash if present
+            let ref_main = entry_path.join("refs").join("main");
+            if let Ok(hash) = fs::read_to_string(&ref_main) {
+                let trimmed = hash.trim();
+                if !trimmed.is_empty() && !trimmed.contains("..") {
+                    let candidate = snapshots_dir.join(trimmed);
+                    if candidate.is_dir() {
+                        return Some((author.to_string(), repo_name.to_string(), candidate));
+                    }
+                }
+            }
+            // Fallback: pick most recently modified snapshot folder
+            let mut snapshot_dirs: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&snapshots_dir)
+                .ok()?
+                .flatten()
+                .filter_map(|e| {
+                    let p = e.path();
+                    if p.is_dir() {
+                        let mtime = fs::metadata(&p)
+                            .and_then(|m| m.modified())
+                            .unwrap_or(std::time::UNIX_EPOCH);
+                        Some((mtime, p))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            snapshot_dirs.sort_by_key(|b| std::cmp::Reverse(b.0));
+            if let Some((_, latest)) = snapshot_dirs.into_iter().next() {
+                return Some((author.to_string(), repo_name.to_string(), latest));
+            }
+        }
+        return Some((author.to_string(), repo_name.to_string(), entry_path.to_path_buf()));
+    }
+
+    if let Some((author, repo_name)) = dir_name.split_once("--") {
+        let a = author.trim();
+        let r = repo_name.trim();
+        if !a.is_empty() && !r.is_empty() && !a.starts_with('.') {
+            return Some((a.to_string(), r.to_string(), entry_path.to_path_buf()));
+        }
+    }
+    None
+}
+
+fn collect_gguf_files_recursive(
+    base: &Path,
+    current: &Path,
+    depth: usize,
+    out: &mut Vec<(String, PathBuf, u64)>,
+) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(current) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // Follow symlinks via fs::metadata (HF cache snapshots may symlink into blobs/)
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            collect_gguf_files_recursive(base, &path, depth + 1, out);
+        } else if meta.is_file() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if name_str.to_lowercase().ends_with(".gguf") {
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((rel, path, meta.len()));
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn upsert_scanned_local_model(
+    conn: &Connection,
+    repo_id: &str,
+    repo_name: &str,
+    author: &str,
+    verified_author: bool,
+    quant_tag: &str,
+    format: &str,
+    pipeline_tag: Option<&str>,
+    capabilities: &[String],
+    params_billions: Option<f64>,
+    context_length: Option<u32>,
+    local_path: &str,
+    part_paths: &[String],
+    mmproj_path: Option<&str>,
+    size_bytes: u64,
+) -> Result<(), HfHubError> {
+    let id = Uuid::new_v4().to_string();
+    let caps_json =
+        serde_json::to_string(capabilities).unwrap_or_else(|_| "[\"text\"]".to_string());
+    let parts_json = serde_json::to_string(part_paths).unwrap_or_else(|_| "[]".to_string());
+
+    conn.execute(
+        "INSERT INTO local_models (
+            id, repo_id, repo_name, author, verified_author, quant_tag, format,
+            pipeline_tag, capabilities_json, params_billions, context_length, license,
+            base_model, local_path, part_paths_json, mmproj_path, size_bytes, sha256, is_pinned
+         ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+            ?8, ?9, ?10, ?11, NULL,
+            NULL, ?12, ?13, ?14, ?15, NULL, 0
+         )
+         ON CONFLICT(local_path) DO UPDATE SET
+            repo_id = excluded.repo_id,
+            repo_name = excluded.repo_name,
+            author = excluded.author,
+            verified_author = excluded.verified_author,
+            quant_tag = excluded.quant_tag,
+            pipeline_tag = COALESCE(local_models.pipeline_tag, excluded.pipeline_tag),
+            capabilities_json = excluded.capabilities_json,
+            params_billions = COALESCE(local_models.params_billions, excluded.params_billions),
+            context_length = COALESCE(local_models.context_length, excluded.context_length),
+            part_paths_json = excluded.part_paths_json,
+            mmproj_path = COALESCE(excluded.mmproj_path, local_models.mmproj_path),
+            size_bytes = excluded.size_bytes,
+            updated_at = datetime('now')",
+        rusqlite::params![
+            &id,
+            repo_id,
+            repo_name,
+            author,
+            i64::from(verified_author),
+            quant_tag,
+            format,
+            pipeline_tag,
+            caps_json,
+            params_billions,
+            context_length.map(i64::from),
+            local_path,
+            parts_json,
+            mmproj_path,
+            size_bytes as i64,
+        ],
+    )?;
+    Ok(())
 }
 
 fn map_local_model_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LocalModelRecord> {
@@ -3165,6 +3607,7 @@ mod tests {
         let mock_client = Arc::new(MockHfClient {
             items: vec![RawHfModelItem {
                 id: "unsloth/Qwen3-30B-A3B-GGUF".to_string(),
+                sha: Some("85a51187d937d87d799be9a10fa30732ee31432c".to_string()),
                 author: Some("unsloth".to_string()),
                 pipeline_tag: Some("text-generation".to_string()),
                 tags: vec!["gguf".to_string(), "reasoning".to_string(), "license:apache-2.0".to_string()],
@@ -3267,6 +3710,16 @@ mod tests {
             .unwrap();
         assert_eq!(local.part_paths.len(), 2);
         assert_eq!(local.size_bytes, (part1.len() + part2.len()) as u64);
+        assert!(
+            local
+                .local_path
+                .contains("models--unsloth--Qwen3-30B-A3B-GGUF")
+                && local
+                    .local_path
+                    .contains("85a51187d937d87d799be9a10fa30732ee31432c"),
+            "downloaded files must follow standard HF Hub cache layout: {}",
+            local.local_path
+        );
         assert!(manager.get_download_progress().sha256_verified);
 
         // 5. Pin & Delete cleans up both split files
@@ -3280,6 +3733,84 @@ mod tests {
                 assert!(!Path::new(p).exists(), "split file should be removed: {p}");
             }
         }
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn scans_official_huggingface_hub_cache_layout_with_snapshots_split_gguf_and_mmproj() {
+        let temp_dir = std::env::temp_dir().join(format!("myagent_hf_cache_scan_{}", Uuid::new_v4()));
+        let hub_dir = temp_dir.join("hub");
+        let sha = "85a51187d937d87d799be9a10fa30732ee31432c";
+        let repo_dir = hub_dir.join("models--unsloth--Qwen4-35B-A3B-GGUF");
+        let snap_dir = repo_dir.join("snapshots").join(sha);
+        fs::create_dir_all(repo_dir.join("refs")).unwrap();
+        fs::create_dir_all(snap_dir.join("UD-Q4_K_M")).unwrap();
+        fs::create_dir_all(snap_dir.join("UD-IQ1_M")).unwrap();
+        fs::write(repo_dir.join("refs").join("main"), format!("{sha}\n")).unwrap();
+        fs::write(
+            snap_dir
+                .join("UD-Q4_K_M")
+                .join("Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"),
+            b"PART_ONE_BYTES_1234",
+        )
+        .unwrap();
+        fs::write(
+            snap_dir
+                .join("UD-Q4_K_M")
+                .join("Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf"),
+            b"PART_TWO_BYTES_567890",
+        )
+        .unwrap();
+        fs::write(
+            snap_dir
+                .join("UD-IQ1_M")
+                .join("Qwen4-35B-A3B-UD-IQ1_M.gguf"),
+            b"IQ1_MODEL_BYTES",
+        )
+        .unwrap();
+        fs::write(snap_dir.join("mmproj-F16.gguf"), b"MMPROJ_VISION_WEIGHTS").unwrap();
+
+        // Also create a non-GGUF safetensors repo that must be ignored by GGUF scanner
+        let safetensors_dir = hub_dir
+            .join("models--unsloth--bge-small-en-v1.5")
+            .join("snapshots")
+            .join("abc123");
+        fs::create_dir_all(&safetensors_dir).unwrap();
+        fs::write(safetensors_dir.join("model.safetensors"), b"SAFETENSORS").unwrap();
+
+        let conn = db::init_database(&temp_dir.join("myagent.db")).unwrap();
+        let manager = HfHubManager::new(&temp_dir);
+        manager
+            .set_download_settings(
+                &conn,
+                &HfDownloadSettings {
+                    transport: "auto".to_string(),
+                    models_dir: hub_dir.display().to_string(),
+                },
+            )
+            .unwrap();
+
+        let locals = manager.list_local_models(&conn).unwrap();
+        assert_eq!(locals.len(), 2, "expected 2 quantizations for Qwen4");
+
+        let q4 = locals.iter().find(|m| m.quant_tag == "UD-Q4_K_M").unwrap();
+        assert_eq!(q4.repo_id, "unsloth/Qwen4-35B-A3B-GGUF");
+        assert_eq!(q4.author, "unsloth");
+        assert!(q4.verified_author);
+        assert_eq!(q4.part_paths.len(), 2);
+        assert_eq!(q4.size_bytes, 19 + 21);
+        assert!(q4.mmproj_path.as_deref().unwrap_or("").ends_with("mmproj-F16.gguf"));
+        assert!(q4.capabilities.contains(&"vision".to_string()));
+
+        let iq1 = locals.iter().find(|m| m.quant_tag == "UD-IQ1_M").unwrap();
+        assert_eq!(iq1.part_paths.len(), 1);
+        assert_eq!(iq1.size_bytes, 15);
+
+        // Pinning must survive subsequent re-scans
+        manager.toggle_pin_local_model(&conn, &q4.id, true).unwrap();
+        let rescanned = manager.list_local_models(&conn).unwrap();
+        assert!(rescanned.iter().find(|m| m.quant_tag == "UD-Q4_K_M").unwrap().is_pinned);
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
