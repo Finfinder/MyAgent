@@ -547,7 +547,10 @@ export type LlamaSpeculativeDecoding = z.infer<typeof LlamaSpeculativeDecodingSc
 export const LlamaMmapModeSchema = z.enum(['auto', 'mmap', 'mlock', 'none']);
 export type LlamaMmapMode = z.infer<typeof LlamaMmapModeSchema>;
 
-export const ModelTargetTabSchema = z.enum(['chats', 'images', 'video', 'rag', 'models']);
+export const ModelAssignedModuleSchema = z.enum(['chats', 'agents', 'images', 'video', 'rag']);
+export type ModelAssignedModule = z.infer<typeof ModelAssignedModuleSchema>;
+
+export const ModelTargetTabSchema = z.enum(['chats', 'agents', 'images', 'video', 'rag', 'models']);
 export type ModelTargetTab = z.infer<typeof ModelTargetTabSchema>;
 
 export const LlamaModelConfigInputSchema = z.object({
@@ -588,6 +591,7 @@ export const LlamaModelConfigInputSchema = z.object({
   extraArgs: z.string().max(1024).nullable().optional(),
   alwaysLoadWithSettings: z.boolean().optional(),
   targetTab: ModelTargetTabSchema.optional(),
+  assignedModules: z.array(ModelAssignedModuleSchema).optional(),
 });
 export type LlamaModelConfigInput = z.infer<typeof LlamaModelConfigInputSchema>;
 
@@ -611,6 +615,7 @@ export const LlamaModelConfigSchema = LlamaModelConfigInputSchema.extend({
   extraArgs: z.string().nullable(),
   alwaysLoadWithSettings: z.boolean(),
   targetTab: ModelTargetTabSchema,
+  assignedModules: z.array(ModelAssignedModuleSchema),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

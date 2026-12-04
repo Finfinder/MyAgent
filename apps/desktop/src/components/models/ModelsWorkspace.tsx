@@ -64,6 +64,8 @@ import {
   formatCompactCount,
   formatRelativeTime,
   getAuthorAccent,
+  getCompatibleModulesForCapabilities,
+  inferCapabilitiesFromRole,
   inferRoleFromCapabilities,
   inferTargetTabFromCapabilities,
 } from './modelUiHelpers';
@@ -739,6 +741,7 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
     );
     const inferredRole = inferRoleFromCapabilities(modelDetail.summary.capabilities);
     const inferredTab = inferTargetTabFromCapabilities(modelDetail.summary.capabilities);
+    const compatibleModules = getCompatibleModulesForCapabilities(modelDetail.summary.capabilities);
     const defaultCtx = Math.min(modelDetail.summary.contextLength ?? 32768, 32768);
 
     const initialConfig: LlamaModelConfigInput = existingPreset
@@ -783,11 +786,13 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
           extraArgs: null,
           alwaysLoadWithSettings: true,
           targetTab: inferredTab,
+          assignedModules: [compatibleModules[0] ?? 'chats'],
         };
 
     setRunTarget({
       title: modelDetail.summary.repoName,
       quantTag: quant.quantTag,
+      capabilities: modelDetail.summary.capabilities,
       modelSizeBytes: quant.sizeBytes || matchingLocal?.sizeBytes || 4 * 1024 ** 3,
       paramsBillions: modelDetail.summary.paramsBillions,
       defaultContextLength: modelDetail.summary.contextLength ?? 32768,
@@ -801,6 +806,7 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
     setRunTarget({
       title: cfg.name,
       quantTag: cfg.quantTag ?? null,
+      capabilities: matchingLocal?.capabilities ?? inferCapabilitiesFromRole(cfg.role),
       modelSizeBytes: matchingLocal?.sizeBytes ?? 4 * 1024 ** 3,
       paramsBillions: matchingLocal?.paramsBillions ?? null,
       defaultContextLength: matchingLocal?.contextLength ?? cfg.ctxSize,
@@ -1574,9 +1580,17 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
                         <span className="text-sm font-semibold text-zinc-900 dark:text-white">
                           {cfg.name}
                         </span>
-                        <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
-                          {t(`models:config.roles.${cfg.role}`)}
-                        </span>
+                        {(cfg.assignedModules.length > 0
+                          ? cfg.assignedModules
+                          : (['chats'] as const)
+                        ).map((mod) => (
+                          <span
+                            key={mod}
+                            className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300"
+                          >
+                            {t(`models:runSettings.modules.${mod}`)}
+                          </span>
+                        ))}
                         <span
                           className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${stateBadgeClass}`}
                         >

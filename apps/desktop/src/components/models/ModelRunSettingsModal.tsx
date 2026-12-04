@@ -4,6 +4,7 @@ import { Check, ChevronLeft, ChevronRight, Pencil, RotateCcw, Share } from 'luci
 import { useTranslation } from 'react-i18next';
 import {
   VramEstimateResponseSchema,
+  type HfCapability,
   type LlamaBackendSelection,
   type LlamaFlashAttnMode,
   type LlamaGpuMemoryMode,
@@ -11,13 +12,17 @@ import {
   type LlamaMmapMode,
   type LlamaModelConfig,
   type LlamaModelConfigInput,
-  type LlamaModelRole,
   type LlamaSamplingPreset,
   type LlamaSpeculativeDecoding,
+  type ModelAssignedModule,
   type ModelTargetTab,
   type VramEstimateResponse,
 } from '@myagent/shared';
-import { buildCliPreview } from './modelUiHelpers';
+import {
+  buildCliPreview,
+  getCompatibleModulesForCapabilities,
+  getCompatibleTargetTabsForCapabilities,
+} from './modelUiHelpers';
 
 const SAMPLING_PRESETS: Record<
   Exclude<LlamaSamplingPreset, 'custom'>,
@@ -37,15 +42,6 @@ const BACKEND_OPTIONS: readonly LlamaBackendSelection[] = [
   'metal',
   'cpu',
 ];
-const ROLE_OPTIONS: readonly LlamaModelRole[] = [
-  'chat',
-  'vision',
-  'embedding',
-  'image_gen',
-  'video_gen',
-  'custom',
-];
-const TARGET_TAB_OPTIONS: readonly ModelTargetTab[] = ['chats', 'images', 'video', 'rag', 'models'];
 const KV_OPTIONS: readonly LlamaKvCacheType[] = ['f16', 'q8_0', 'q4_0'];
 const FLASH_OPTIONS: readonly LlamaFlashAttnMode[] = ['auto', 'on', 'off'];
 const GPU_MEM_OPTIONS: readonly LlamaGpuMemoryMode[] = [
@@ -60,6 +56,7 @@ const SPECULATIVE_OPTIONS: readonly LlamaSpeculativeDecoding[] = ['off', 'auto']
 export interface RunSettingsTarget {
   title: string;
   quantTag: string | null;
+  capabilities: HfCapability[];
   modelSizeBytes: number;
   paramsBillions: number | null;
   defaultContextLength: number;
@@ -97,7 +94,23 @@ export function ModelRunSettingsModal({
 
   useEffect(() => {
     if (target) {
-      setForm({ ...target.initialConfig });
+      const compatibleModules = getCompatibleModulesForCapabilities(target.capabilities);
+      const compatibleTabs = getCompatibleTargetTabsForCapabilities(target.capabilities);
+      const existingModules = (target.initialConfig.assignedModules ?? []).filter((m) =>
+        compatibleModules.includes(m),
+      );
+      const normalizedModules: ModelAssignedModule[] =
+        existingModules.length > 0 ? existingModules : [compatibleModules[0] ?? 'chats'];
+      const rawTab = target.initialConfig.targetTab ?? compatibleTabs[0] ?? 'chats';
+      const normalizedTab: ModelTargetTab = compatibleTabs.includes(rawTab)
+        ? rawTab
+        : (compatibleTabs[0] ?? 'models');
+
+      setForm({
+        ...target.initialConfig,
+        assignedModules: normalizedModules,
+        targetTab: normalizedTab,
+      });
       setAdvancedOpen(false);
       setBreakdownOpen(false);
       setEditingTemplate(false);
@@ -157,7 +170,24 @@ export function ModelRunSettingsModal({
     return null;
   }
 
+  const compatibleModules = getCompatibleModulesForCapabilities(target.capabilities);
+  const compatibleTargetTabs = getCompatibleTargetTabsForCapabilities(target.capabilities);
+  const activeAssignedModules = form.assignedModules ?? [compatibleModules[0] ?? 'chats'];
   const maxCtxSlider = Math.max(target.defaultContextLength, 131072, form.ctxSize);
+
+  const toggleAssignedModule = (mod: ModelAssignedModule) => {
+    const exists = activeAssignedModules.includes(mod);
+    if (exists) {
+      // Always keep at least one assigned module active
+      if (activeAssignedModules.length <= 1) return;
+      const next = activeAssignedModules.filter((m) => m !== mod);
+      setForm((prev) => (prev ? { ...prev, assignedModules: next } : prev));
+    } else {
+      setForm((prev) =>
+        prev ? { ...prev, assignedModules: [...activeAssignedModules, mod] } : prev,
+      );
+    }
+  };
 
   const applySamplingPreset = (preset: LlamaSamplingPreset) => {
     if (preset === 'custom') {
@@ -226,14 +256,9 @@ export function ModelRunSettingsModal({
               onClick={() => setBreakdownOpen((v) => !v)}
               className="flex w-full items-center justify-between text-left"
             >
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold text-zinc-900 dark:text-white">
-                  {t('runSettings.estimatedMemoryTitle')}
-                </span>
-                <span className="rounded-md border border-zinc-300 bg-zinc-200/70 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                  {t('runSettings.betaBadge')}
-                </span>
-              </div>
+              <span className="text-sm font-semibold text-zinc-900 dark:text-white">
+                {t('runSettings.estimatedMemoryTitle')}
+              </span>
               <ChevronRight
                 className={`h-4 w-4 text-zinc-400 transition-transform ${
                   breakdownOpen ? 'rotate-90' : ''
@@ -361,40 +386,57 @@ export function ModelRunSettingsModal({
               />
             </div>
 
-            {/* Target tab & Role & Backend */}
+            {/* Assigned Modules (multi-select compatible pills, replacing duplicate Role combo) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                  {t('runSettings.assignedModulesLabel')}
+                </span>
+              </div>
+              <div data-testid="run-assigned-modules" className="flex flex-wrap items-center gap-2">
+                {compatibleModules.map((mod) => {
+                  const selected = activeAssignedModules.includes(mod);
+                  return (
+                    <button
+                      key={mod}
+                      type="button"
+                      onClick={() => toggleAssignedModule(mod)}
+                      aria-pressed={selected}
+                      data-testid={`run-module-${mod}`}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                        selected
+                          ? 'border-indigo-500 bg-indigo-600/15 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200'
+                          : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      {selected && <Check className="h-3.5 w-3.5" />}
+                      {t(`runSettings.modules.${mod}`)}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                {t('runSettings.assignedModulesHint')}
+              </p>
+            </div>
+
+            {/* Target tab (strictly compatible options) & Backend & GPU Layers */}
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="space-y-1">
+              <label className="space-y-1 sm:col-span-2">
                 <span className="block text-xs font-medium text-zinc-600 dark:text-zinc-400">
                   {t('runSettings.targetTabLabel')}
                 </span>
                 <select
-                  value={form.targetTab ?? 'chats'}
+                  value={form.targetTab ?? compatibleTargetTabs[0] ?? 'models'}
                   data-testid="run-target-tab-select"
                   onChange={(e) =>
                     setForm({ ...form, targetTab: e.target.value as ModelTargetTab })
                   }
                   className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                 >
-                  {TARGET_TAB_OPTIONS.map((tabId) => (
+                  {compatibleTargetTabs.map((tabId) => (
                     <option key={tabId} value={tabId}>
                       {t(`runSettings.targetTabs.${tabId}`)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="space-y-1">
-                <span className="block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                  {t('config.roleLabel')}
-                </span>
-                <select
-                  value={form.role}
-                  onChange={(e) => setForm({ ...form, role: e.target.value as LlamaModelRole })}
-                  className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                >
-                  {ROLE_OPTIONS.map((r) => (
-                    <option key={r} value={r}>
-                      {t(`config.roles.${r}`)}
                     </option>
                   ))}
                 </select>

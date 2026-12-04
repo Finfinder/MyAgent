@@ -2,6 +2,7 @@ import type {
   HfCapability,
   LlamaModelConfigInput,
   LlamaModelRole,
+  ModelAssignedModule,
   ModelTargetTab,
   VramFitStatus,
 } from '@myagent/shared';
@@ -116,6 +117,63 @@ export function fitStatusTone(status: VramFitStatus): {
         icon: 'text-rose-500',
         dot: 'bg-rose-500',
       };
+  }
+}
+
+export function getCompatibleModulesForCapabilities(
+  capabilities: HfCapability[],
+): ModelAssignedModule[] {
+  const modules: ModelAssignedModule[] = [];
+  const pushUnique = (mod: ModelAssignedModule) => {
+    if (!modules.includes(mod)) {
+      modules.push(mod);
+    }
+  };
+
+  if (
+    capabilities.includes('text') ||
+    capabilities.includes('vision') ||
+    capabilities.includes('reasoning') ||
+    capabilities.includes('audio')
+  ) {
+    pushUnique('chats');
+    pushUnique('agents');
+  }
+  if (capabilities.includes('image_gen')) {
+    pushUnique('images');
+  }
+  if (capabilities.includes('video_gen')) {
+    pushUnique('video');
+  }
+  if (capabilities.includes('embeddings')) {
+    pushUnique('rag');
+  }
+
+  if (modules.length === 0) {
+    pushUnique('chats');
+    pushUnique('agents');
+  }
+  return modules;
+}
+
+export function getCompatibleTargetTabsForCapabilities(
+  capabilities: HfCapability[],
+): ModelTargetTab[] {
+  return [...getCompatibleModulesForCapabilities(capabilities), 'models'];
+}
+
+export function inferCapabilitiesFromRole(role: LlamaModelRole): HfCapability[] {
+  switch (role) {
+    case 'image_gen':
+      return ['image_gen'];
+    case 'video_gen':
+      return ['video_gen'];
+    case 'embedding':
+      return ['embeddings'];
+    case 'vision':
+      return ['vision'];
+    default:
+      return ['text'];
   }
 }
 

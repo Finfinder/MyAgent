@@ -150,7 +150,8 @@ export interface MockTauriState {
       cacheRamMb: number | null;
       extraArgs: string | null;
       alwaysLoadWithSettings: boolean;
-      targetTab: 'chats' | 'images' | 'video' | 'rag' | 'models';
+      targetTab: 'chats' | 'agents' | 'images' | 'video' | 'rag' | 'models';
+      assignedModules: Array<'chats' | 'agents' | 'images' | 'video' | 'rag'>;
       createdAt: string;
       updatedAt: string;
     }>;
@@ -1102,6 +1103,7 @@ export async function installTauriMock(
             extraArgs: null,
             alwaysLoadWithSettings: true,
             targetTab: 'chats' as const,
+            assignedModules: ['chats' as const],
             ...rawInput,
           } as MockTauriState['llama']['configs'][number] & { id?: string | null };
           const now = '2026-12-04 01:26:00';

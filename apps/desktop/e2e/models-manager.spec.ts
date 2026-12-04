@@ -123,8 +123,24 @@ test.describe('Models Hub, HF Downloader, Run Settings & llama-server Supervisor
 
     const modal = page.getByTestId('run-settings-modal');
     await expect(modal).toBeVisible();
+    await expect(modal).not.toContainText('BETA');
     await expect(modal.getByTestId('est-gpu-memory')).toContainText('GiB');
-    await expect(modal.getByTestId('run-target-tab-select')).toHaveValue('chats');
+
+    // Verify Target Tab combo ONLY offers compatible options (Chaty, Agenci, Pozostań w Modele — NO Obrazy/Wideo)
+    const targetTabSelect = modal.getByTestId('run-target-tab-select');
+    await expect(targetTabSelect).toHaveValue('chats');
+    await expect(targetTabSelect.locator('option')).toHaveCount(3);
+    await expect(targetTabSelect.locator('option[value="chats"]')).toHaveCount(1);
+    await expect(targetTabSelect.locator('option[value="agents"]')).toHaveCount(1);
+    await expect(targetTabSelect.locator('option[value="models"]')).toHaveCount(1);
+    await expect(targetTabSelect.locator('option[value="video"]')).toHaveCount(0);
+    await expect(targetTabSelect.locator('option[value="images"]')).toHaveCount(0);
+
+    // Multi-select Assigned Modules: toggle BOTH Chaty & Agenci on!
+    await expect(modal.getByTestId('run-module-chats')).toHaveAttribute('aria-pressed', 'true');
+    await modal.getByTestId('run-module-agents').click();
+    await expect(modal.getByTestId('run-module-agents')).toHaveAttribute('aria-pressed', 'true');
+    await expect(modal.getByTestId('run-module-video')).toHaveCount(0);
 
     // Toggle Advanced settings and verify MEMORY / SPEED / OUTPUT / SERVER sections appear
     await expect(modal.getByTestId('run-advanced-sections')).toHaveCount(0);
@@ -144,6 +160,8 @@ test.describe('Models Hub, HF Downloader, Run Settings & llama-server Supervisor
     await sidebar.getByRole('button', { name: 'Modele', exact: true }).click();
     const slotsPanel = page.getByTestId('llama-slots-panel');
     await expect(slotsPanel).toContainText('Qwen4-35B-A3B-GGUF');
+    await expect(slotsPanel).toContainText('Chaty');
+    await expect(slotsPanel).toContainText('Agenci');
     await expect(slotsPanel).toContainText('Działa');
     await expect(slotsPanel).toContainText('Generowanie: 58.4 tok/s');
 
@@ -154,7 +172,12 @@ test.describe('Models Hub, HF Downloader, Run Settings & llama-server Supervisor
       .click();
     await page.getByTestId('detail-run-btn').click();
     const imageModal = page.getByTestId('run-settings-modal');
-    await expect(imageModal.getByTestId('run-target-tab-select')).toHaveValue('images');
+    const imageTabSelect = imageModal.getByTestId('run-target-tab-select');
+    await expect(imageTabSelect).toHaveValue('images');
+    await expect(imageTabSelect.locator('option')).toHaveCount(2);
+    await expect(imageTabSelect.locator('option[value="images"]')).toHaveCount(1);
+    await expect(imageTabSelect.locator('option[value="models"]')).toHaveCount(1);
+    await expect(imageTabSelect.locator('option[value="chats"]')).toHaveCount(0);
     await imageModal.getByTestId('run-load-model-btn').click();
     await expect(page.getByRole('heading', { level: 1, name: 'Obrazy' })).toBeVisible();
   });

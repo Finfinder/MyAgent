@@ -143,6 +143,9 @@ fn default_true() -> bool {
 fn default_target_tab() -> String {
     "chats".to_string()
 }
+fn default_assigned_modules() -> Vec<String> {
+    vec!["chats".to_string()]
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -202,6 +205,8 @@ pub struct LlamaModelConfigInput {
     pub always_load_with_settings: bool,
     #[serde(default = "default_target_tab")]
     pub target_tab: String,
+    #[serde(default = "default_assigned_modules")]
+    pub assigned_modules: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -244,6 +249,7 @@ pub struct LlamaModelConfig {
     pub extra_args: Option<String>,
     pub always_load_with_settings: bool,
     pub target_tab: String,
+    pub assigned_modules: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1004,12 +1010,22 @@ impl LlamaModelConfigInput {
         }
         if !matches!(
             self.target_tab.as_str(),
-            "chats" | "images" | "video" | "rag" | "models"
+            "chats" | "agents" | "images" | "video" | "rag" | "models"
         ) {
             return Err(LlamaError::InvalidInput(format!(
                 "unsupported target_tab: {}",
                 self.target_tab
             )));
+        }
+        for module in &self.assigned_modules {
+            if !matches!(
+                module.as_str(),
+                "chats" | "agents" | "images" | "video" | "rag"
+            ) {
+                return Err(LlamaError::InvalidInput(format!(
+                    "unsupported assigned_module: {module}"
+                )));
+            }
         }
         Ok(())
     }
@@ -1696,7 +1712,8 @@ impl LlamaManager {
                     port, repo_id, quant_tag, vram_budget_pct, gpu_memory_mode, vision_enabled,
                     mmproj_path, speculative_decoding, batch_size, ubatch_size, tensor_parallelism,
                     reasoning_budget, reasoning_budget_message, mmap_mode, checkpoints, cache_ram_mb,
-                    extra_args, always_load_with_settings, target_tab, created_at, updated_at
+                    extra_args, always_load_with_settings, target_tab, assigned_modules_json,
+                    created_at, updated_at
              FROM llama_model_configs
              ORDER BY created_at ASC, rowid ASC",
         )?;
@@ -1752,6 +1769,9 @@ impl LlamaManager {
             ));
         }
 
+        let assigned_modules_json = serde_json::to_string(&input.assigned_modules)
+            .unwrap_or_else(|_| "[\"chats\"]".to_string());
+
         let tx = conn.transaction()?;
         tx.execute(
             "INSERT INTO llama_model_configs (
@@ -1761,10 +1781,10 @@ impl LlamaManager {
                 repo_id, quant_tag, vram_budget_pct, gpu_memory_mode, vision_enabled, mmproj_path,
                 speculative_decoding, batch_size, ubatch_size, tensor_parallelism,
                 reasoning_budget, reasoning_budget_message, mmap_mode, checkpoints, cache_ram_mb,
-                extra_args, always_load_with_settings, target_tab
+                extra_args, always_load_with_settings, target_tab, assigned_modules_json
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-                ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37
+                ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38
              )
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
@@ -1803,6 +1823,7 @@ impl LlamaManager {
                 extra_args = excluded.extra_args,
                 always_load_with_settings = excluded.always_load_with_settings,
                 target_tab = excluded.target_tab,
+                assigned_modules_json = excluded.assigned_modules_json,
                 updated_at = datetime('now')",
             rusqlite::params![
                 &id,
@@ -1842,6 +1863,7 @@ impl LlamaManager {
                 &normalized_extra,
                 i64::from(input.always_load_with_settings),
                 &input.target_tab,
+                &assigned_modules_json,
             ],
         )?;
         db::record_audit_log(
@@ -2450,7 +2472,8 @@ fn load_model_config_by_id(
                 port, repo_id, quant_tag, vram_budget_pct, gpu_memory_mode, vision_enabled,
                 mmproj_path, speculative_decoding, batch_size, ubatch_size, tensor_parallelism,
                 reasoning_budget, reasoning_budget_message, mmap_mode, checkpoints, cache_ram_mb,
-                extra_args, always_load_with_settings, target_tab, created_at, updated_at
+                extra_args, always_load_with_settings, target_tab, assigned_modules_json,
+                created_at, updated_at
          FROM llama_model_configs
          WHERE id = ?1",
         [id],
@@ -2463,6 +2486,9 @@ fn load_model_config_by_id(
 fn map_model_config_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LlamaModelConfig> {
     let prompt_caching_int: i64 = row.get(10)?;
     let port_opt: Option<i64> = row.get(18)?;
+    let assigned_modules_json: String = row.get(37)?;
+    let assigned_modules: Vec<String> =
+        serde_json::from_str(&assigned_modules_json).unwrap_or_else(|_| vec!["chats".to_string()]);
     Ok(LlamaModelConfig {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -2501,8 +2527,9 @@ fn map_model_config_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LlamaModelC
         extra_args: row.get(34)?,
         always_load_with_settings: row.get::<_, i64>(35)? != 0,
         target_tab: row.get(36)?,
-        created_at: row.get(37)?,
-        updated_at: row.get(38)?,
+        assigned_modules,
+        created_at: row.get(38)?,
+        updated_at: row.get(39)?,
     })
 }
 
@@ -2902,6 +2929,7 @@ mod tests {
                     extra_args: Some("--rope-scaling yarn --host 0.0.0.0".to_string()),
                     always_load_with_settings: true,
                     target_tab: "chats".to_string(),
+                    assigned_modules: vec!["chats".to_string(), "agents".to_string()],
                 },
             )
             .unwrap();
@@ -2997,6 +3025,7 @@ llamacpp:requests_processing 1
                         extra_args: None,
                         always_load_with_settings: true,
                         target_tab: "chats".to_string(),
+                        assigned_modules: vec!["chats".to_string()],
                     },
                 )
                 .unwrap();
@@ -3041,6 +3070,7 @@ llamacpp:requests_processing 1
                         extra_args: None,
                         always_load_with_settings: true,
                         target_tab: "rag".to_string(),
+                        assigned_modules: vec!["rag".to_string()],
                     },
                 )
                 .unwrap();

@@ -79,6 +79,7 @@ describe('llama-server & Hugging Face Model Hub Zod contracts', () => {
       extraArgs: '--rope-scaling yarn',
       alwaysLoadWithSettings: true,
       targetTab: 'chats',
+      assignedModules: ['chats', 'agents'],
       createdAt: '2026-12-04 01:00:00',
       updatedAt: '2026-12-04 01:00:00',
     });

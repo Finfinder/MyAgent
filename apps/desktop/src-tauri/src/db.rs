@@ -330,6 +330,73 @@ DROP TABLE llama_model_configs;
 ALTER TABLE llama_model_configs_v2 RENAME TO llama_model_configs;
 "#;
 
+const MIGRATION_008: &str = r#"
+CREATE TABLE IF NOT EXISTS llama_model_configs_v3 (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('chat', 'embedding', 'vision', 'image_gen', 'video_gen', 'custom')) DEFAULT 'chat',
+    model_path TEXT NOT NULL,
+    backend TEXT NOT NULL CHECK (backend IN ('auto', 'cuda', 'vulkan', 'rocm', 'metal', 'cpu')) DEFAULT 'auto',
+    ctx_size INTEGER NOT NULL DEFAULT 8192,
+    n_gpu_layers INTEGER NOT NULL DEFAULT 999,
+    flash_attn TEXT NOT NULL CHECK (flash_attn IN ('auto', 'on', 'off')) DEFAULT 'auto',
+    kv_cache_type_k TEXT NOT NULL CHECK (kv_cache_type_k IN ('f16', 'q8_0', 'q4_0')) DEFAULT 'q8_0',
+    kv_cache_type_v TEXT NOT NULL CHECK (kv_cache_type_v IN ('f16', 'q8_0', 'q4_0')) DEFAULT 'q8_0',
+    prompt_caching INTEGER NOT NULL DEFAULT 1,
+    chat_template TEXT,
+    sampling_preset TEXT NOT NULL CHECK (sampling_preset IN ('balanced', 'precise', 'creative', 'coding', 'custom')) DEFAULT 'balanced',
+    temperature REAL NOT NULL DEFAULT 0.7,
+    top_p REAL NOT NULL DEFAULT 0.9,
+    top_k INTEGER NOT NULL DEFAULT 40,
+    repeat_penalty REAL NOT NULL DEFAULT 1.1,
+    parallel_slots INTEGER NOT NULL DEFAULT 1,
+    port INTEGER,
+    repo_id TEXT,
+    quant_tag TEXT,
+    vram_budget_pct INTEGER NOT NULL DEFAULT 95,
+    gpu_memory_mode TEXT NOT NULL CHECK (gpu_memory_mode IN ('default', 'balanced', 'max_vram', 'cpu_offload')) DEFAULT 'default',
+    vision_enabled INTEGER NOT NULL DEFAULT 0,
+    mmproj_path TEXT,
+    speculative_decoding TEXT NOT NULL CHECK (speculative_decoding IN ('off', 'auto')) DEFAULT 'off',
+    batch_size INTEGER,
+    ubatch_size INTEGER,
+    tensor_parallelism INTEGER NOT NULL DEFAULT 0,
+    reasoning_budget INTEGER,
+    reasoning_budget_message TEXT,
+    mmap_mode TEXT NOT NULL CHECK (mmap_mode IN ('auto', 'mmap', 'mlock', 'none')) DEFAULT 'auto',
+    checkpoints INTEGER,
+    cache_ram_mb INTEGER,
+    extra_args TEXT,
+    always_load_with_settings INTEGER NOT NULL DEFAULT 1,
+    target_tab TEXT NOT NULL CHECK (target_tab IN ('chats', 'agents', 'images', 'video', 'rag', 'models')) DEFAULT 'chats',
+    assigned_modules_json TEXT NOT NULL DEFAULT '["chats"]',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+INSERT INTO llama_model_configs_v3 (
+    id, name, role, model_path, backend, ctx_size, n_gpu_layers, flash_attn,
+    kv_cache_type_k, kv_cache_type_v, prompt_caching, chat_template,
+    sampling_preset, temperature, top_p, top_k, repeat_penalty, parallel_slots,
+    port, repo_id, quant_tag, vram_budget_pct, gpu_memory_mode, vision_enabled,
+    mmproj_path, speculative_decoding, batch_size, ubatch_size, tensor_parallelism,
+    reasoning_budget, reasoning_budget_message, mmap_mode, checkpoints, cache_ram_mb,
+    extra_args, always_load_with_settings, target_tab, created_at, updated_at
+)
+SELECT
+    id, name, role, model_path, backend, ctx_size, n_gpu_layers, flash_attn,
+    kv_cache_type_k, kv_cache_type_v, prompt_caching, chat_template,
+    sampling_preset, temperature, top_p, top_k, repeat_penalty, parallel_slots,
+    port, repo_id, quant_tag, vram_budget_pct, gpu_memory_mode, vision_enabled,
+    mmproj_path, speculative_decoding, batch_size, ubatch_size, tensor_parallelism,
+    reasoning_budget, reasoning_budget_message, mmap_mode, checkpoints, cache_ram_mb,
+    extra_args, always_load_with_settings, target_tab, created_at, updated_at
+FROM llama_model_configs;
+
+DROP TABLE llama_model_configs;
+ALTER TABLE llama_model_configs_v3 RENAME TO llama_model_configs;
+"#;
+
 /// Opens the SQLite database in WAL mode and runs pending schema migrations.
 pub fn init_database(db_path: &Path) -> Result<Connection, DbError> {
     let conn = Connection::open(db_path)?;
@@ -440,6 +507,20 @@ fn run_migrations(conn: &Connection) -> Result<(), DbError> {
         conn.execute(
             "INSERT INTO schema_migrations (version) VALUES (?1)",
             [7_i64],
+        )?;
+    }
+
+    let v8_applied: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = 8",
+        [],
+        |row| row.get(0),
+    )?;
+
+    if v8_applied == 0 {
+        conn.execute_batch(MIGRATION_008)?;
+        conn.execute(
+            "INSERT INTO schema_migrations (version) VALUES (?1)",
+            [8_i64],
         )?;
     }
 
@@ -697,7 +778,7 @@ mod tests {
                 row.get(0)
             })
             .expect("count migrations");
-        assert_eq!(count, 7);
+        assert_eq!(count, 8);
 
         // Verify audit_logs immutability triggers block UPDATE and DELETE
         record_audit_log(&conn2, "test", "audit.check", None, "ok", None)
