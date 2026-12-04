@@ -74,8 +74,12 @@ test.describe('Models Hub, HF Downloader, Run Settings & llama-server Supervisor
     await expect(page.getByTestId('discover-item-Qwen4-35B-A3B-GGUF')).toBeVisible();
     await page.getByTestId('hub-filters-btn').click();
 
-    // 5. Inspect quantizations & VRAM fit, then Download Qwen4-35B-A3B-GGUF (UD-Q4_K_M)
+    // 5. Inspect quantizations & VRAM fit, verify ArrowDown/ArrowUp keyboard selection, then Download Qwen4
     await page.getByTestId('discover-item-Qwen4-35B-A3B-GGUF').click();
+    await expect(page.getByTestId('detail-repo-name')).toHaveText('Qwen4-35B-A3B-GGUF');
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByTestId('detail-repo-name')).toHaveText('Llama-3.3-8B-Text-GGUF');
+    await page.keyboard.press('ArrowUp');
     await expect(page.getByTestId('detail-repo-name')).toHaveText('Qwen4-35B-A3B-GGUF');
     await page.getByTestId('quant-selector-btn').click();
     const quantMenu = page.getByTestId('quant-dropdown-menu');

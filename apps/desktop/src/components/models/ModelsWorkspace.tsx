@@ -191,6 +191,7 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
   const filtersRef = useRef<HTMLDivElement | null>(null);
   const formatRef = useRef<HTMLDivElement | null>(null);
   const sortRef = useRef<HTMLDivElement | null>(null);
+  const modelItemRefs = useRef<Map<string, HTMLElement>>(new Map());
 
   // Debounce search text
   useEffect(() => {
@@ -463,8 +464,112 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
     });
   }, [localModels, debouncedSearch, filters]);
 
-  const pinnedLocals = filteredLocalModels.filter((m) => m.isPinned);
-  const unpinnedLocals = filteredLocalModels.filter((m) => !m.isPinned);
+  const pinnedLocals = useMemo(
+    () => filteredLocalModels.filter((m) => m.isPinned),
+    [filteredLocalModels],
+  );
+  const unpinnedLocals = useMemo(
+    () => filteredLocalModels.filter((m) => !m.isPinned),
+    [filteredLocalModels],
+  );
+  const orderedLocalModels = useMemo(
+    () => [...pinnedLocals, ...unpinnedLocals],
+    [pinnedLocals, unpinnedLocals],
+  );
+
+  // Keyboard ArrowUp / ArrowDown / Home / End navigation for model list selection
+  // (mouse wheel scrolls the list container natively without changing selection)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        runTarget !== null ||
+        filtersOpen ||
+        formatMenuOpen ||
+        sortMenuOpen ||
+        openRowMenuId !== null
+      ) {
+        return;
+      }
+
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        return;
+      }
+
+      const targetEl = event.target as HTMLElement | null;
+      if (targetEl) {
+        const tag = targetEl.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          targetEl.isContentEditable ||
+          targetEl.closest('[role="dialog"]') !== null
+        ) {
+          return;
+        }
+      }
+
+      if (hubTab === 'discover') {
+        if (discoverModels.length === 0) return;
+        const currentIdx = discoverModels.findIndex((m) => m.id === selectedRepoId);
+        let nextIdx = currentIdx;
+        if (event.key === 'ArrowDown') {
+          nextIdx = currentIdx < 0 ? 0 : Math.min(discoverModels.length - 1, currentIdx + 1);
+        } else if (event.key === 'ArrowUp') {
+          nextIdx = currentIdx <= 0 ? 0 : currentIdx - 1;
+        } else if (event.key === 'Home') {
+          nextIdx = 0;
+        } else if (event.key === 'End') {
+          nextIdx = discoverModels.length - 1;
+        }
+        const nextModel = discoverModels[nextIdx];
+        if (!nextModel) return;
+        event.preventDefault();
+        if (nextModel.id !== selectedRepoId) {
+          setSelectedRepoId(nextModel.id);
+        }
+        modelItemRefs.current.get(nextModel.id)?.scrollIntoView({ block: 'nearest' });
+      } else {
+        if (orderedLocalModels.length === 0) return;
+        const currentIdx = orderedLocalModels.findIndex((m) => m.id === selectedLocalId);
+        let nextIdx = currentIdx;
+        if (event.key === 'ArrowDown') {
+          nextIdx = currentIdx < 0 ? 0 : Math.min(orderedLocalModels.length - 1, currentIdx + 1);
+        } else if (event.key === 'ArrowUp') {
+          nextIdx = currentIdx <= 0 ? 0 : currentIdx - 1;
+        } else if (event.key === 'Home') {
+          nextIdx = 0;
+        } else if (event.key === 'End') {
+          nextIdx = orderedLocalModels.length - 1;
+        }
+        const nextModel = orderedLocalModels[nextIdx];
+        if (!nextModel) return;
+        event.preventDefault();
+        if (nextModel.id !== selectedLocalId) {
+          setSelectedLocalId(nextModel.id);
+        }
+        modelItemRefs.current.get(nextModel.id)?.scrollIntoView({ block: 'nearest' });
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    hubTab,
+    discoverModels,
+    orderedLocalModels,
+    selectedRepoId,
+    selectedLocalId,
+    runTarget,
+    filtersOpen,
+    formatMenuOpen,
+    sortMenuOpen,
+    openRowMenuId,
+  ]);
 
   // Handlers
   const handleChangeTransport = async (transport: HfDownloadTransport) => {
@@ -793,6 +898,15 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
     return (
       <div
         key={item.id}
+        ref={(el) => {
+          if (el) {
+            modelItemRefs.current.set(item.id, el);
+          } else {
+            modelItemRefs.current.delete(item.id);
+          }
+        }}
+        role="option"
+        aria-selected={selected}
         data-testid={`on-device-item-${item.repoName}`}
         className={`group relative flex items-center gap-3 rounded-xl border px-3 py-2.5 transition-colors ${
           selected
@@ -1230,7 +1344,15 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
               </div>
             )}
 
-            <div className="flex-1 space-y-1 overflow-y-auto p-2.5">
+            <div
+              role="listbox"
+              aria-label={
+                hubTab === 'discover'
+                  ? t('models:hub.discoverHeading')
+                  : t('models:hub.onDeviceHeading')
+              }
+              className="flex-1 space-y-1 overflow-y-auto p-2.5"
+            >
               {hubTab === 'discover' ? (
                 discoverLoading && discoverModels.length === 0 ? (
                   <p className="p-4 text-center text-xs text-zinc-500 dark:text-zinc-400">
@@ -1247,7 +1369,16 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
                     return (
                       <button
                         key={model.id}
+                        ref={(el) => {
+                          if (el) {
+                            modelItemRefs.current.set(model.id, el);
+                          } else {
+                            modelItemRefs.current.delete(model.id);
+                          }
+                        }}
                         type="button"
+                        role="option"
+                        aria-selected={selected}
                         onClick={() => setSelectedRepoId(model.id)}
                         data-testid={`discover-item-${model.repoName}`}
                         className={`flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${
