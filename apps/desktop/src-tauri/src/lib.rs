@@ -2,6 +2,7 @@ mod command_guard;
 mod data_dir;
 mod db;
 mod fs_guard;
+mod llama_manager;
 mod sandbox;
 mod scrubber;
 mod supervisor;
@@ -19,6 +20,10 @@ use crate::command_guard::{
 };
 use crate::db::{AppSettings, AuditLogEntry, LanguagePreferences, SidebarLayout};
 use crate::fs_guard::{FsPolicyGuard, FsPolicyRule, ShadowBackupEntry};
+use crate::llama_manager::{
+    LlamaBinaryRecord, LlamaBinaryStatus, LlamaManager, LlamaModelConfig, LlamaModelConfigInput,
+    LlamaReleaseInfo, LlamaSlotStatus,
+};
 use crate::sandbox::{
     SandboxConfig, SandboxEnvironmentStatus, SandboxExecutionResult, SandboxManager,
     SandboxMountSpec,
@@ -39,6 +44,7 @@ pub struct AppState {
     pub fs_guard: Arc<FsPolicyGuard>,
     pub command_guard: Arc<CommandGuard>,
     pub sandbox: Arc<SandboxManager>,
+    pub llama_manager: Arc<LlamaManager>,
 }
 
 #[derive(Debug, Serialize)]
@@ -510,6 +516,139 @@ async fn run_sandbox_command(
 }
 
 #[tauri::command]
+fn get_llama_binary_status(state: State<'_, AppState>) -> Result<LlamaBinaryStatus, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    let settings = db::get_app_settings(&conn).map_err(|e| e.to_string())?;
+    let telemetry = state.telemetry.snapshot();
+    state
+        .llama_manager
+        .get_binary_status(&conn, &telemetry, &settings.compute_backend)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn check_llama_binary_updates(
+    state: State<'_, AppState>,
+    backend: String,
+) -> Result<LlamaReleaseInfo, String> {
+    let db_conn = Arc::clone(&state.db_conn);
+    let llama_manager = Arc::clone(&state.llama_manager);
+    tauri::async_runtime::spawn_blocking(move || {
+        llama_manager
+            .check_updates_shared(&db_conn, &backend)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn install_llama_binary(
+    state: State<'_, AppState>,
+    backend: String,
+) -> Result<LlamaBinaryRecord, String> {
+    let db_conn = Arc::clone(&state.db_conn);
+    let llama_manager = Arc::clone(&state.llama_manager);
+    tauri::async_runtime::spawn_blocking(move || {
+        llama_manager
+            .install_or_update_binary_shared(&db_conn, &backend)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn list_llama_model_configs(state: State<'_, AppState>) -> Result<Vec<LlamaModelConfig>, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .llama_manager
+        .list_model_configs(&conn)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn upsert_llama_model_config(
+    state: State<'_, AppState>,
+    input: LlamaModelConfigInput,
+) -> Result<LlamaModelConfig, String> {
+    let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .llama_manager
+        .upsert_model_config(&mut conn, input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_llama_model_config(state: State<'_, AppState>, config_id: String) -> Result<(), String> {
+    let mut conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .llama_manager
+        .delete_model_config(&mut conn, &config_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_llama_slots(state: State<'_, AppState>) -> Result<Vec<LlamaSlotStatus>, String> {
+    let db_conn = Arc::clone(&state.db_conn);
+    let llama_manager = Arc::clone(&state.llama_manager);
+    let telemetry = state.telemetry.snapshot();
+    tauri::async_runtime::spawn_blocking(move || {
+        llama_manager
+            .list_slots_shared(&db_conn, &telemetry, true)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn start_llama_slot(
+    state: State<'_, AppState>,
+    config_id: String,
+) -> Result<LlamaSlotStatus, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    let settings = db::get_app_settings(&conn).map_err(|e| e.to_string())?;
+    let telemetry = state.telemetry.snapshot();
+    state
+        .llama_manager
+        .start_slot(
+            &conn,
+            Arc::clone(&state.scrubber),
+            &telemetry,
+            &settings.compute_backend,
+            &config_id,
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn stop_llama_slot(state: State<'_, AppState>, config_id: String) -> Result<bool, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .llama_manager
+        .stop_slot(&conn, &config_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn stop_all_llama_slots(state: State<'_, AppState>) -> Result<usize, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    Ok(state.llama_manager.stop_all_slots(Some(&conn)))
+}
+
+#[tauri::command]
+fn get_llama_slot_logs(
+    state: State<'_, AppState>,
+    config_id: String,
+) -> Result<Vec<String>, String> {
+    state
+        .llama_manager
+        .get_slot_logs(&config_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn ping_engine(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let status = state.supervisor.status();
     if !status.running || status.port == 0 {
@@ -572,6 +711,8 @@ pub fn run() {
         Arc::new(FsPolicyGuard::new(&data_dir).expect("failed to initialize FS Policy Guard"));
     let command_guard = Arc::new(CommandGuard::new());
     let sandbox = Arc::new(SandboxManager::new());
+    let llama_manager = Arc::new(LlamaManager::new(&data_dir));
+    let llama_manager_for_exit = Arc::clone(&llama_manager);
 
     let engine_entry = resolve_engine_entrypoint();
     let supervisor = Arc::new(ProcessSupervisor::new(data_dir.clone(), engine_entry));
@@ -595,6 +736,7 @@ pub fn run() {
             fs_guard,
             command_guard,
             sandbox,
+            llama_manager,
         })
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -639,6 +781,17 @@ pub fn run() {
             get_sandbox_config,
             set_sandbox_config,
             run_sandbox_command,
+            get_llama_binary_status,
+            check_llama_binary_updates,
+            install_llama_binary,
+            list_llama_model_configs,
+            upsert_llama_model_config,
+            delete_llama_model_config,
+            list_llama_slots,
+            start_llama_slot,
+            stop_llama_slot,
+            stop_all_llama_slots,
+            get_llama_slot_logs,
             ping_engine
         ])
         .build(tauri::generate_context!())
@@ -646,6 +799,7 @@ pub fn run() {
 
     app.run(move |_app_handle, event| {
         if matches!(event, RunEvent::Exit) {
+            llama_manager_for_exit.stop_all_slots(None);
             telemetry_for_exit.stop();
             supervisor_for_exit.stop();
         }

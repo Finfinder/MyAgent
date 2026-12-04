@@ -434,3 +434,130 @@ export const SandboxExecutionResultSchema = z.object({
   mountsApplied: z.array(SandboxMountSpecSchema),
 });
 export type SandboxExecutionResult = z.infer<typeof SandboxExecutionResultSchema>;
+
+/**
+ * Supported precompiled llama-server compute backends.
+ */
+export const LlamaBackendSchema = z.enum(['cuda', 'vulkan', 'rocm', 'metal', 'cpu']);
+export type LlamaBackend = z.infer<typeof LlamaBackendSchema>;
+
+export const LlamaBackendSelectionSchema = z.enum([
+  'auto',
+  'cuda',
+  'vulkan',
+  'rocm',
+  'metal',
+  'cpu',
+]);
+export type LlamaBackendSelection = z.infer<typeof LlamaBackendSelectionSchema>;
+
+export const LlamaBinaryRecordSchema = z.object({
+  backend: LlamaBackendSchema,
+  versionTag: z.string().min(1),
+  assetName: z.string().min(1),
+  binaryPath: z.string().min(1),
+  sha256: z.string().min(1),
+  installedAt: z.string(),
+  updatedAt: z.string(),
+  existsOnDisk: z.boolean(),
+});
+export type LlamaBinaryRecord = z.infer<typeof LlamaBinaryRecordSchema>;
+
+export const LlamaReleaseInfoSchema = z.object({
+  backend: LlamaBackendSchema,
+  versionTag: z.string().min(1),
+  assetName: z.string().min(1),
+  downloadUrl: z.string().url(),
+  expectedSha256: z.string().nullable(),
+  sizeBytes: z.number().int().nonnegative(),
+  updateAvailable: z.boolean(),
+});
+export type LlamaReleaseInfo = z.infer<typeof LlamaReleaseInfoSchema>;
+
+export const LlamaBinaryStatusSchema = z.object({
+  recommendedBackend: LlamaBackendSchema,
+  detectedGpuSummary: z.string(),
+  installedBinaries: z.array(LlamaBinaryRecordSchema),
+  latestRelease: LlamaReleaseInfoSchema.nullable(),
+});
+export type LlamaBinaryStatus = z.infer<typeof LlamaBinaryStatusSchema>;
+
+export const LlamaModelRoleSchema = z.enum(['chat', 'embedding', 'vision', 'custom']);
+export type LlamaModelRole = z.infer<typeof LlamaModelRoleSchema>;
+
+export const LlamaFlashAttnModeSchema = z.enum(['auto', 'on', 'off']);
+export type LlamaFlashAttnMode = z.infer<typeof LlamaFlashAttnModeSchema>;
+
+export const LlamaKvCacheTypeSchema = z.enum(['f16', 'q8_0', 'q4_0']);
+export type LlamaKvCacheType = z.infer<typeof LlamaKvCacheTypeSchema>;
+
+export const LlamaSamplingPresetSchema = z.enum([
+  'balanced',
+  'precise',
+  'creative',
+  'coding',
+  'custom',
+]);
+export type LlamaSamplingPreset = z.infer<typeof LlamaSamplingPresetSchema>;
+
+export const LlamaModelConfigInputSchema = z.object({
+  id: z.string().min(1).nullable().optional(),
+  name: z.string().min(1).max(128),
+  role: LlamaModelRoleSchema,
+  modelPath: z.string().min(1),
+  backend: LlamaBackendSelectionSchema,
+  ctxSize: z.number().int().min(256).max(1048576),
+  nGpuLayers: z.number().int().min(-1).max(999),
+  flashAttn: LlamaFlashAttnModeSchema,
+  kvCacheTypeK: LlamaKvCacheTypeSchema,
+  kvCacheTypeV: LlamaKvCacheTypeSchema,
+  promptCaching: z.boolean(),
+  chatTemplate: z.string().nullable(),
+  samplingPreset: LlamaSamplingPresetSchema,
+  temperature: z.number().min(0).max(2),
+  topP: z.number().min(0).max(1),
+  topK: z.number().int().min(0).max(500),
+  repeatPenalty: z.number().min(0.5).max(2.5),
+  parallelSlots: z.number().int().min(1).max(32),
+  port: z.number().int().min(1024).max(65535).nullable(),
+});
+export type LlamaModelConfigInput = z.infer<typeof LlamaModelConfigInputSchema>;
+
+export const LlamaModelConfigSchema = LlamaModelConfigInputSchema.extend({
+  id: z.string().min(1),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type LlamaModelConfig = z.infer<typeof LlamaModelConfigSchema>;
+
+export const LlamaSlotStateSchema = z.enum(['starting', 'running', 'stopped', 'error']);
+export type LlamaSlotState = z.infer<typeof LlamaSlotStateSchema>;
+
+export const LlamaSlotMetricsSchema = z.object({
+  promptTokensPerSec: z.number().nullable(),
+  predictedTokensPerSec: z.number().nullable(),
+  kvCacheUsedTokens: z.number().int().nonnegative(),
+  kvCacheTotalTokens: z.number().int().nonnegative(),
+  kvCacheUsagePercent: z.number().min(0).max(100),
+  vramUsedMb: z.number().int().nonnegative().nullable(),
+  vramTotalMb: z.number().int().nonnegative().nullable(),
+  activeRequests: z.number().int().nonnegative(),
+  healthOk: z.boolean(),
+});
+export type LlamaSlotMetrics = z.infer<typeof LlamaSlotMetricsSchema>;
+
+export const LlamaSlotStatusSchema = z.object({
+  configId: z.string().min(1),
+  name: z.string().min(1),
+  role: LlamaModelRoleSchema,
+  backend: LlamaBackendSchema,
+  state: LlamaSlotStateSchema,
+  port: z.number().int().nullable(),
+  pid: z.number().int().nullable(),
+  endpointUrl: z.string().nullable(),
+  startedAtEpochMs: z.number().int().nullable(),
+  lastError: z.string().nullable(),
+  metrics: LlamaSlotMetricsSchema,
+  recentLogs: z.array(z.string()),
+});
+export type LlamaSlotStatus = z.infer<typeof LlamaSlotStatusSchema>;

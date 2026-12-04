@@ -194,6 +194,42 @@ CREATE TABLE IF NOT EXISTS fs_policy_ntfs_acls (
 );
 "#;
 
+const MIGRATION_006: &str = r#"
+CREATE TABLE IF NOT EXISTS llama_binaries (
+    backend TEXT PRIMARY KEY CHECK (backend IN ('cuda', 'vulkan', 'rocm', 'metal', 'cpu')),
+    version_tag TEXT NOT NULL,
+    asset_name TEXT NOT NULL,
+    binary_path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    installed_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS llama_model_configs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('chat', 'embedding', 'vision', 'custom')) DEFAULT 'chat',
+    model_path TEXT NOT NULL,
+    backend TEXT NOT NULL CHECK (backend IN ('auto', 'cuda', 'vulkan', 'rocm', 'metal', 'cpu')) DEFAULT 'auto',
+    ctx_size INTEGER NOT NULL DEFAULT 8192,
+    n_gpu_layers INTEGER NOT NULL DEFAULT 999,
+    flash_attn TEXT NOT NULL CHECK (flash_attn IN ('auto', 'on', 'off')) DEFAULT 'auto',
+    kv_cache_type_k TEXT NOT NULL CHECK (kv_cache_type_k IN ('f16', 'q8_0', 'q4_0')) DEFAULT 'q8_0',
+    kv_cache_type_v TEXT NOT NULL CHECK (kv_cache_type_v IN ('f16', 'q8_0', 'q4_0')) DEFAULT 'q8_0',
+    prompt_caching INTEGER NOT NULL DEFAULT 1,
+    chat_template TEXT,
+    sampling_preset TEXT NOT NULL CHECK (sampling_preset IN ('balanced', 'precise', 'creative', 'coding', 'custom')) DEFAULT 'balanced',
+    temperature REAL NOT NULL DEFAULT 0.7,
+    top_p REAL NOT NULL DEFAULT 0.9,
+    top_k INTEGER NOT NULL DEFAULT 40,
+    repeat_penalty REAL NOT NULL DEFAULT 1.1,
+    parallel_slots INTEGER NOT NULL DEFAULT 1,
+    port INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+"#;
+
 /// Opens the SQLite database in WAL mode and runs pending schema migrations.
 pub fn init_database(db_path: &Path) -> Result<Connection, DbError> {
     let conn = Connection::open(db_path)?;
@@ -276,6 +312,20 @@ fn run_migrations(conn: &Connection) -> Result<(), DbError> {
         conn.execute(
             "INSERT INTO schema_migrations (version) VALUES (?1)",
             [5_i64],
+        )?;
+    }
+
+    let v6_applied: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = 6",
+        [],
+        |row| row.get(0),
+    )?;
+
+    if v6_applied == 0 {
+        conn.execute_batch(MIGRATION_006)?;
+        conn.execute(
+            "INSERT INTO schema_migrations (version) VALUES (?1)",
+            [6_i64],
         )?;
     }
 
@@ -533,7 +583,7 @@ mod tests {
                 row.get(0)
             })
             .expect("count migrations");
-        assert_eq!(count, 5);
+        assert_eq!(count, 6);
 
         // Verify audit_logs immutability triggers block UPDATE and DELETE
         record_audit_log(&conn2, "test", "audit.check", None, "ok", None)

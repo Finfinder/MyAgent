@@ -1,0 +1,98 @@
+{
+  "subtitle": "Zarządzaj binariami llama-server (CUDA, Vulkan, ROCm, Metal, CPU), uruchamiaj wiele równoległych slotów modeli (Chat LLM + Embedding) i dostosuj parametry inferencji.",
+  "binary": {
+    "title": "Menedżer binariów llama-server",
+    "description": "Automatycznie dobiera, pobiera i kryptograficznie weryfikuje (SHA-256) prekompilowane wydania ggml-org/llama.cpp dopasowane do Twojego GPU.",
+    "detectedGpu": "Wykryte GPU: {{gpu}}",
+    "recommendedBackend": "Zalecany backend: {{backend}}",
+    "backendSelectLabel": "Backend obliczeniowy",
+    "checkUpdatesButton": "Sprawdź aktualizacje",
+    "installButton": "Pobierz i zweryfikuj",
+    "updateButton": "Zaktualizuj binarkę",
+    "installedBadge": "Zainstalowano {{version}} (SHA-256 OK)",
+    "notInstalledBadge": "Nie zainstalowano dla {{backend}}",
+    "updateAvailableBadge": "Dostępna aktualizacja: {{version}}",
+    "upToDateBadge": "Wersja aktualna ({{version}})",
+    "installedTableTitle": "Zainstalowane wydania lokalne",
+    "emptyInstalled": "Brak lokalnie zainstalowanych binariów llama-server."
+  },
+  "slots": {
+    "title": "Aktywne sloty llama-server i telemetria na żywo",
+    "description": "Równoległy nadzór wielu instancji llama-server (np. główny Chat LLM + lekki model embeddingów) z pomiarem tok/s, użyciem KV-cache, VRAM i podglądem logów.",
+    "refreshButton": "Odśwież sloty",
+    "stopAllButton": "Zatrzymaj wszystkie",
+    "emptySlots": "Brak skonfigurowanych slotów modeli. Dodaj konfigurację poniżej.",
+    "startButton": "Uruchom",
+    "stopButton": "Zatrzymaj",
+    "deleteButton": "Usuń",
+    "editButton": "Edytuj",
+    "logsToggle": "Logi serwera ({{count}})",
+    "emptyLogs": "Brak jeszcze logów dla tego slotu.",
+    "endpointLabel": "Endpoint: {{url}}",
+    "pidLabel": "PID: {{pid}}",
+    "promptTps": "Prompt: {{tps}} tok/s",
+    "genTps": "Generowanie: {{tps}} tok/s",
+    "tpsPending": "— tok/s",
+    "kvCacheLabel": "KV-Cache: {{percent}}% ({{used}} / {{total}} tok.)",
+    "vramLabel": "VRAM: {{used}} / {{total}} MB",
+    "states": {
+      "starting": "Uruchamianie",
+      "running": "Działa",
+      "stopped": "Zatrzymany",
+      "error": "Błąd"
+    }
+  },
+  "config": {
+    "title": "Konfiguracja modelu (per slot)",
+    "editingBadge": "Edycja: {{name}}",
+    "nameLabel": "Nazwa slotu / modelu",
+    "namePlaceholder": "np. Qwen2.5-Coder-7B lub BGE-M3 Embedding",
+    "roleLabel": "Rola slotu",
+    "modelPathLabel": "Ścieżka do pliku GGUF",
+    "modelPathPlaceholder": "np. C:\\Models\\qwen2.5-coder-7b-q4_k_m.gguf",
+    "backendLabel": "Backend",
+    "ctxSizeLabel": "Rozmiar kontekstu (ctx-size)",
+    "gpuLayersLabel": "Warstwy GPU (n-gpu-layers)",
+    "flashAttnLabel": "Flash Attention",
+    "kvCacheKLabel": "Kwantyzacja KV-Cache (K)",
+    "kvCacheVLabel": "Kwantyzacja KV-Cache (V)",
+    "parallelSlotsLabel": "Równoległe żądania (--parallel)",
+    "portLabel": "Port (opcjonalnie, puste = auto)",
+    "promptCachingLabel": "Włącz prompt caching (--cache-reuse 256)",
+    "samplingPresetLabel": "Preset próbkowania",
+    "temperatureLabel": "Temperature",
+    "topPLabel": "Top-P",
+    "topKLabel": "Top-K",
+    "repeatPenaltyLabel": "Repeat Penalty",
+    "chatTemplateLabel": "Edytor chat-template (opcjonalny szablon Jinja)",
+    "chatTemplatePlaceholder": "Pozostaw puste, aby użyć wbudowanego szablonu GGUF...",
+    "saveButton": "Zapisz konfigurację slotu",
+    "resetButton": "Nowa konfiguracja",
+    "roles": {
+      "chat": "Chat LLM",
+      "embedding": "Embedding (RAG)",
+      "vision": "Vision / Multimodal",
+      "custom": "Własny"
+    },
+    "flashAttnModes": {
+      "auto": "Auto",
+      "on": "Włączone (on)",
+      "off": "Wyłączone (off)"
+    },
+    "presets": {
+      "balanced": "Zbalansowany (0.7)",
+      "precise": "Precyzyjny (0.2)",
+      "creative": "Kreatywny (1.0)",
+      "coding": "Programowanie (0.15)",
+      "custom": "Własny"
+    }
+  },
+  "backends": {
+    "auto": "Auto (z wykrytego GPU)",
+    "cuda": "NVIDIA CUDA",
+    "vulkan": "Vulkan (Cross-GPU)",
+    "rocm": "AMD ROCm / HIP",
+    "metal": "Apple Metal",
+    "cpu": "CPU (AVX2)"
+  }
+}

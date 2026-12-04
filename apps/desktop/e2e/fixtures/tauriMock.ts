@@ -101,6 +101,50 @@ export interface MockTauriState {
     };
     nextRunId: number;
   };
+  llama: {
+    installedBinaries: Array<{
+      backend: 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu';
+      versionTag: string;
+      assetName: string;
+      binaryPath: string;
+      sha256: string;
+      installedAt: string;
+      updatedAt: string;
+      existsOnDisk: boolean;
+    }>;
+    nextConfigId: number;
+    configs: Array<{
+      id: string;
+      name: string;
+      role: 'chat' | 'embedding' | 'vision' | 'custom';
+      modelPath: string;
+      backend: 'auto' | 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu';
+      ctxSize: number;
+      nGpuLayers: number;
+      flashAttn: 'auto' | 'on' | 'off';
+      kvCacheTypeK: 'f16' | 'q8_0' | 'q4_0';
+      kvCacheTypeV: 'f16' | 'q8_0' | 'q4_0';
+      promptCaching: boolean;
+      chatTemplate: string | null;
+      samplingPreset: 'balanced' | 'precise' | 'creative' | 'coding' | 'custom';
+      temperature: number;
+      topP: number;
+      topK: number;
+      repeatPenalty: number;
+      parallelSlots: number;
+      port: number | null;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+    runningSlots: Record<
+      string,
+      {
+        port: number;
+        pid: number;
+        logs: string[];
+      }
+    >;
+  };
   auditLogs: MockAuditLogRecord[];
   invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }>;
 }
@@ -179,6 +223,12 @@ export async function installTauriMock(
           containerImage: 'alpine:3.20',
         },
         nextRunId: 1,
+      },
+      llama: {
+        installedBinaries: [],
+        nextConfigId: 1,
+        configs: [],
+        runningSlots: {},
       },
       auditLogs: [],
       invokedCommands: [],
@@ -816,6 +866,201 @@ export async function installTauriMock(
             networkEnabled: cfg.networkEnabled,
             mountsApplied: mounts,
           };
+        }
+
+        case 'get_llama_binary_status':
+          return {
+            recommendedBackend: 'cuda',
+            detectedGpuSummary: 'NVIDIA GeForce RTX 4090',
+            installedBinaries: structuredClone(state.llama.installedBinaries),
+            latestRelease: null,
+          };
+
+        case 'check_llama_binary_updates': {
+          const backend = String(args.backend ?? 'cuda') as
+            'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu';
+          const installed = state.llama.installedBinaries.find((b) => b.backend === backend);
+          return {
+            backend,
+            versionTag: 'b5120',
+            assetName: `llama-b5120-bin-win-${backend}-x64.zip`,
+            downloadUrl: `https://github.com/ggml-org/llama.cpp/releases/download/b5120/llama-b5120-bin-win-${backend}-x64.zip`,
+            expectedSha256: 'a'.repeat(64),
+            sizeBytes: 98_500_000,
+            updateAvailable: installed?.versionTag !== 'b5120',
+          };
+        }
+
+        case 'install_llama_binary': {
+          const backend = String(args.backend ?? 'cuda') as
+            'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu';
+          const now = '2026-12-04 01:25:00';
+          const rec = {
+            backend,
+            versionTag: 'b5120',
+            assetName: `llama-b5120-bin-win-${backend}-x64.zip`,
+            binaryPath: `C:\\Users\\Test\\AppData\\Roaming\\MyAgent\\binaries\\llama-server\\${backend}\\b5120\\llama-server.exe`,
+            sha256: 'a'.repeat(64),
+            installedAt: now,
+            updatedAt: now,
+            existsOnDisk: true,
+          };
+          const idx = state.llama.installedBinaries.findIndex((b) => b.backend === backend);
+          if (idx >= 0) {
+            state.llama.installedBinaries[idx] = rec;
+          } else {
+            state.llama.installedBinaries.push(rec);
+          }
+          appendAudit('user', 'llama.binary.install', rec.assetName, 'ok', `backend=${backend}`);
+          saveState(state);
+          return structuredClone(rec);
+        }
+
+        case 'list_llama_model_configs':
+          return structuredClone(state.llama.configs);
+
+        case 'upsert_llama_model_config': {
+          const input = args.input as MockTauriState['llama']['configs'][number] & {
+            id?: string | null;
+          };
+          const now = '2026-12-04 01:26:00';
+          const existingIdx = input.id
+            ? state.llama.configs.findIndex((c) => c.id === input.id)
+            : -1;
+          if (existingIdx >= 0) {
+            const updated = {
+              ...state.llama.configs[existingIdx],
+              ...input,
+              id: state.llama.configs[existingIdx].id,
+              updatedAt: now,
+            };
+            state.llama.configs[existingIdx] = updated;
+            saveState(state);
+            return structuredClone(updated);
+          }
+          const existingIds = new Set(state.llama.configs.map((c) => c.id));
+          let seq = state.llama.nextConfigId;
+          while (existingIds.has(`slot-${seq}`)) {
+            seq += 1;
+          }
+          const id = `slot-${seq}`;
+          state.llama.nextConfigId = seq + 1;
+          const created = {
+            ...input,
+            id,
+            createdAt: now,
+            updatedAt: now,
+          };
+          state.llama.configs.push(created);
+          appendAudit('user', 'llama.config.upsert', created.name, 'ok', `role=${created.role}`);
+          saveState(state);
+          return structuredClone(created);
+        }
+
+        case 'delete_llama_model_config': {
+          const configId = String(args.configId ?? '');
+          delete state.llama.runningSlots[configId];
+          state.llama.configs = state.llama.configs.filter((c) => c.id !== configId);
+          saveState(state);
+          return null;
+        }
+
+        case 'list_llama_slots': {
+          return state.llama.configs.map((cfg) => {
+            const running = state.llama.runningSlots[cfg.id];
+            const resolvedBackend = cfg.backend === 'auto' ? 'cuda' : cfg.backend;
+            return {
+              configId: cfg.id,
+              name: cfg.name,
+              role: cfg.role,
+              backend: resolvedBackend,
+              state: running ? 'running' : 'stopped',
+              port: running ? running.port : cfg.port,
+              pid: running ? running.pid : null,
+              endpointUrl: running ? `http://127.0.0.1:${running.port}` : null,
+              startedAtEpochMs: running ? 1733275000000 : null,
+              lastError: null,
+              metrics: {
+                promptTokensPerSec: running ? 320.5 : null,
+                predictedTokensPerSec: running ? 58.4 : null,
+                kvCacheUsedTokens: running ? Math.round(cfg.ctxSize * 0.25) : 0,
+                kvCacheTotalTokens: cfg.ctxSize,
+                kvCacheUsagePercent: running ? 25.0 : 0,
+                vramUsedMb: 6144,
+                vramTotalMb: 24576,
+                activeRequests: running ? 1 : 0,
+                healthOk: Boolean(running),
+              },
+              recentLogs: running ? running.logs : [],
+            };
+          });
+        }
+
+        case 'start_llama_slot': {
+          const configId = String(args.configId ?? '');
+          const cfg = state.llama.configs.find((c) => c.id === configId);
+          if (!cfg) {
+            throw new Error(`Model config not found: ${configId}`);
+          }
+          if (state.llama.installedBinaries.length === 0) {
+            throw new Error('no installed llama-server binary; install one first');
+          }
+          const idx = state.llama.configs.findIndex((c) => c.id === configId);
+          const port = cfg.port ?? 18100 + idx;
+          const pid = 9000 + idx;
+          state.llama.runningSlots[configId] = {
+            port,
+            pid,
+            logs: [
+              `[llama-server] loaded ${cfg.name} (${cfg.role}) on 127.0.0.1:${port}`,
+              'slot 0: eval time = 171.2 ms / 10 tokens ( 58.40 tokens per second)',
+            ],
+          };
+          saveState(state);
+          return {
+            configId: cfg.id,
+            name: cfg.name,
+            role: cfg.role,
+            backend: cfg.backend === 'auto' ? 'cuda' : cfg.backend,
+            state: 'running',
+            port,
+            pid,
+            endpointUrl: `http://127.0.0.1:${port}`,
+            startedAtEpochMs: 1733275000000,
+            lastError: null,
+            metrics: {
+              promptTokensPerSec: 320.5,
+              predictedTokensPerSec: 58.4,
+              kvCacheUsedTokens: Math.round(cfg.ctxSize * 0.25),
+              kvCacheTotalTokens: cfg.ctxSize,
+              kvCacheUsagePercent: 25.0,
+              vramUsedMb: 6144,
+              vramTotalMb: 24576,
+              activeRequests: 1,
+              healthOk: true,
+            },
+            recentLogs: state.llama.runningSlots[configId].logs,
+          };
+        }
+
+        case 'stop_llama_slot': {
+          const configId = String(args.configId ?? '');
+          const existed = configId in state.llama.runningSlots;
+          delete state.llama.runningSlots[configId];
+          saveState(state);
+          return existed;
+        }
+
+        case 'stop_all_llama_slots': {
+          const count = Object.keys(state.llama.runningSlots).length;
+          state.llama.runningSlots = {};
+          saveState(state);
+          return count;
+        }
+
+        case 'get_llama_slot_logs': {
+          const configId = String(args.configId ?? '');
+          return structuredClone(state.llama.runningSlots[configId]?.logs ?? []);
         }
 
         case 'set_vault_master_password': {

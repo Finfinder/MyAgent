@@ -26,6 +26,7 @@ import {
 import { CommandPalette, type CommandPaletteItem } from './components/layout/CommandPalette';
 import { Sidebar } from './components/layout/Sidebar';
 import { WorkspacePlaceholder } from './components/layout/WorkspacePlaceholder';
+import { ModelsWorkspace } from './components/models/ModelsWorkspace';
 import { AppearanceSettingsCard } from './components/settings/AppearanceSettingsCard';
 import { CommandGuardCard } from './components/settings/CommandGuardCard';
 import { CredentialVaultCard } from './components/settings/CredentialVaultCard';
@@ -626,6 +627,8 @@ export function App() {
               </section>
             )}
           </div>
+        ) : activeTab?.id === 'models' ? (
+          <ModelsWorkspace />
         ) : (
           activeTab && <WorkspacePlaceholder tab={activeTab} />
         )}
