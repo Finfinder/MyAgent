@@ -908,6 +908,21 @@ fn open_models_directory(state: State<'_, AppState>) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn pick_models_directory(
+    state: State<'_, AppState>,
+) -> Result<Option<HfDownloadSettings>, String> {
+    let hf_hub = Arc::clone(&state.hf_hub);
+    let db_conn = Arc::clone(&state.db_conn);
+    tauri::async_runtime::spawn_blocking(move || {
+        hf_hub
+            .pick_models_directory_shared(&db_conn)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn ping_engine(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let status = state.supervisor.status();
     if !status.running || status.port == 0 {
@@ -1074,6 +1089,7 @@ pub fn run() {
             import_local_gguf_model,
             reveal_model_in_explorer,
             open_models_directory,
+            pick_models_directory,
             ping_engine
         ])
         .build(tauri::generate_context!())

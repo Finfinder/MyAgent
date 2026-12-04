@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { CheckCircle2, FolderOpen, KeyRound, Lock, ShieldCheck, Trash2 } from 'lucide-react';
+import {
+  CheckCircle2,
+  FolderCog,
+  FolderOpen,
+  KeyRound,
+  Lock,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   HfDownloadSettingsSchema,
@@ -112,6 +120,26 @@ export function HuggingFaceSettingsCard({ onTokenMutated }: HuggingFaceSettingsC
       await invoke<string>('open_models_directory');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleChangeModelsDir = async () => {
+    if (!isTauriRuntime()) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const raw = await invoke<HfDownloadSettings | null>('pick_models_directory');
+      if (raw) {
+        const updated = HfDownloadSettingsSchema.parse(raw);
+        setDownloadSettings(updated);
+        setNotice(t('huggingface.dirUpdatedNotice', { dir: updated.modelsDir }));
+        onTokenMutated?.();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -230,18 +258,35 @@ export function HuggingFaceSettingsCard({ onTokenMutated }: HuggingFaceSettingsC
             <span className="text-zinc-500 dark:text-zinc-400">
               {t('huggingface.modelsDirLabel')}:{' '}
             </span>
-            <span className="break-all font-mono text-zinc-800 dark:text-zinc-200">
+            <span
+              data-testid="hf-models-dir-path"
+              className="break-all font-mono text-zinc-800 dark:text-zinc-200"
+            >
               {downloadSettings.modelsDir}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleOpenModelsDir()}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-          >
-            <FolderOpen className="h-3.5 w-3.5" />
-            {t('huggingface.openDirButton')}
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleChangeModelsDir()}
+              data-testid="hf-change-models-dir-btn"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-500/20 disabled:opacity-50 dark:text-indigo-300"
+            >
+              <FolderCog className="h-3.5 w-3.5" />
+              {t('huggingface.changeDirButton')}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleOpenModelsDir()}
+              data-testid="hf-open-models-dir-btn"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              {t('huggingface.openDirButton')}
+            </button>
+          </div>
         </div>
       )}
     </section>

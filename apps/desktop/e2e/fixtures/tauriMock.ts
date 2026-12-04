@@ -1718,6 +1718,13 @@ export async function installTauriMock(
         case 'open_models_directory':
           return state.hf.downloadSettings.modelsDir;
 
+        case 'pick_models_directory': {
+          state.hf.downloadSettings.modelsDir = 'D:\\AI\\Models';
+          appendAudit('user', 'hf.models_dir.update', 'D:\\AI\\Models', 'ok', null);
+          saveState(state);
+          return structuredClone(state.hf.downloadSettings);
+        }
+
         case 'set_vault_master_password': {
           if (state.vault.locked) {
             throw new Error('Vault is locked');

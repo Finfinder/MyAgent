@@ -29,6 +29,8 @@ test.describe('Models Hub, HF Downloader, Run Settings & llama-server Supervisor
     await expect(hfCard).toContainText('Token zapisany (hf_e2••••••••)');
     await hfCard.getByTestId('hf-token-verify-btn').click();
     await expect(hfCard).toContainText('Połączono jako @rafal_dev');
+    await hfCard.getByTestId('hf-change-models-dir-btn').click();
+    await expect(hfCard.getByTestId('hf-models-dir-path')).toHaveText('D:\\AI\\Models');
 
     // 2. Switch to Models tab — Always Split View Hub with Discover & On Device
     const sidebar = page.getByRole('complementary', { name: 'Przestrzeń robocza' });

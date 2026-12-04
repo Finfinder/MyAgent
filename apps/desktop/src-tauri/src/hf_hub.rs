@@ -2674,6 +2674,67 @@ impl HfHubManager {
         self.reveal_in_explorer(&dir_str)?;
         Ok(dir_str)
     }
+
+    /// Opens the native OS folder-picker dialog (without holding `db_conn`), and if the user
+    /// selects a directory, persists it as the active local models directory in SQLite.
+    pub fn pick_models_directory_shared(
+        &self,
+        db_conn: &Mutex<Connection>,
+    ) -> Result<Option<HfDownloadSettings>, HfHubError> {
+        let current = {
+            let conn = db_conn
+                .lock()
+                .map_err(|e| HfHubError::Database(e.to_string()))?;
+            self.get_download_settings(&conn)?
+        };
+
+        let mut dialog = rfd::FileDialog::new();
+        let start_dir = PathBuf::from(&current.models_dir);
+        if start_dir.is_dir() {
+            dialog = dialog.set_directory(&start_dir);
+        }
+
+        let Some(picked) = dialog.pick_folder() else {
+            return Ok(None);
+        };
+
+        fs::create_dir_all(&picked)?;
+        let canonical = fs::canonicalize(&picked).unwrap_or(picked);
+        let new_dir_str = normalize_display_path(&canonical);
+
+        let updated = HfDownloadSettings {
+            transport: current.transport,
+            models_dir: new_dir_str,
+        };
+
+        let conn = db_conn
+            .lock()
+            .map_err(|e| HfHubError::Database(e.to_string()))?;
+        let saved = self.set_download_settings(&conn, &updated)?;
+        db::record_audit_log(
+            &conn,
+            "user",
+            "hf.models_dir.update",
+            Some(&saved.models_dir),
+            "ok",
+            None,
+        )?;
+        Ok(Some(saved))
+    }
+}
+
+fn normalize_display_path(path: &Path) -> String {
+    let raw = path.display().to_string();
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{stripped}");
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return stripped.to_string();
+        }
+    }
+    raw
 }
 
 fn map_local_model_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LocalModelRecord> {

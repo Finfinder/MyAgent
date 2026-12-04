@@ -267,7 +267,9 @@
     "verifyButton": "Sprawdź token",
     "deleteButton": "Usuń token",
     "modelsDirLabel": "Domyślny katalog modeli lokalnych",
+    "changeDirButton": "Zmień folder",
     "openDirButton": "Otwórz folder modeli",
+    "dirUpdatedNotice": "Zmieniono katalog modeli na: {{dir}}",
     "savedNotice": "Token Hugging Face zapisany w Sejfie.",
     "verifiedNotice": "Token poprawnie zweryfikowany dla @{{username}}.",
     "deletedNotice": "Token Hugging Face został usunięty."

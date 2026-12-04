@@ -267,7 +267,9 @@
     "verifyButton": "Verify Token",
     "deleteButton": "Remove Token",
     "modelsDirLabel": "Default Local Models Directory",
+    "changeDirButton": "Change Folder",
     "openDirButton": "Open Models Folder",
+    "dirUpdatedNotice": "Models directory updated to: {{dir}}",
     "savedNotice": "Hugging Face token saved to Credential Vault.",
     "verifiedNotice": "Token verified successfully for @{{username}}.",
     "deletedNotice": "Hugging Face token removed."
