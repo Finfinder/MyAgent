@@ -265,7 +265,428 @@ export function ModelsWorkspace() {
         </div>
       )}
 
-      {/* 1. Multi-Slot Process Supervisor & Live Telemetry */}
+      {/* 1. Per-Model Configuration Editor */}
+      <form
+        onSubmit={(e) => void handleSaveConfig(e)}
+        className="space-y-4 rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-950/70"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-medium text-zinc-900 dark:text-white">
+            {t('models:config.title')}
+          </h2>
+          {form.id && (
+            <div className="flex items-center gap-2">
+              <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
+                {t('models:config.editingBadge', { name: form.name })}
+              </span>
+              <button
+                type="button"
+                onClick={() => setForm(createDefaultForm())}
+                className="text-xs text-zinc-500 hover:underline dark:text-zinc-400"
+              >
+                {t('models:config.resetButton')}
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div>
+            <label
+              htmlFor="llama-cfg-name"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            >
+              {t('models:config.nameLabel')}
+            </label>
+            <input
+              id="llama-cfg-name"
+              type="text"
+              required
+              disabled={busy}
+              value={form.name}
+              onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
+              placeholder={t('models:config.namePlaceholder')}
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="llama-cfg-role"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            >
+              {t('models:config.roleLabel')}
+            </label>
+            <select
+              id="llama-cfg-role"
+              disabled={busy}
+              value={form.role}
+              onChange={(e) => setForm((p) => ({ ...p, role: e.target.value as LlamaModelRole }))}
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            >
+              {ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {t(`models:config.roles.${r}`)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="llama-cfg-backend"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            >
+              {t('models:config.backendLabel')}
+            </label>
+            <select
+              id="llama-cfg-backend"
+              disabled={busy}
+              value={form.backend}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, backend: e.target.value as LlamaBackendSelection }))
+              }
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            >
+              {BACKEND_SELECTIONS.map((b) => (
+                <option key={b} value={b}>
+                  {t(`models:backends.${b}`)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label
+            htmlFor="llama-cfg-path"
+            className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+          >
+            {t('models:config.modelPathLabel')}
+          </label>
+          <input
+            id="llama-cfg-path"
+            type="text"
+            required
+            disabled={busy}
+            value={form.modelPath}
+            onChange={(e) => setForm((p) => ({ ...p, modelPath: e.target.value }))}
+            placeholder={t('models:config.modelPathPlaceholder')}
+            className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+          />
+        </div>
+
+        <div className="grid items-end gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <div>
+            <label
+              htmlFor="llama-cfg-ctx"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            >
+              {t('models:config.ctxSizeLabel')}
+            </label>
+            <input
+              id="llama-cfg-ctx"
+              type="number"
+              min={256}
+              max={1048576}
+              disabled={busy}
+              value={form.ctxSize}
+              onChange={(e) => setForm((p) => ({ ...p, ctxSize: Number(e.target.value) || 256 }))}
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="llama-cfg-ngl"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            >
+              {t('models:config.gpuLayersLabel')}
+            </label>
+            <input
+              id="llama-cfg-ngl"
+              type="number"
+              min={-1}
+              max={999}
+              disabled={busy}
+              value={form.nGpuLayers}
+              onChange={(e) => setForm((p) => ({ ...p, nGpuLayers: Number(e.target.value) }))}
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="llama-cfg-fa"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            >
+              {t('models:config.flashAttnLabel')}
+            </label>
+            <select
+              id="llama-cfg-fa"
+              disabled={busy}
+              value={form.flashAttn}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, flashAttn: e.target.value as LlamaFlashAttnMode }))
+              }
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            >
+              {FLASH_ATTN_MODES.map((m) => (
+                <option key={m} value={m}>
+                  {t(`models:config.flashAttnModes.${m}`)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="llama-cfg-kv-k"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            >
+              {t('models:config.kvCacheKLabel')}
+            </label>
+            <select
+              id="llama-cfg-kv-k"
+              disabled={busy}
+              value={form.kvCacheTypeK}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, kvCacheTypeK: e.target.value as LlamaKvCacheType }))
+              }
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            >
+              {KV_TYPES.map((k) => (
+                <option key={k} value={k}>
+                  {k}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="llama-cfg-kv-v"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            >
+              {t('models:config.kvCacheVLabel')}
+            </label>
+            <select
+              id="llama-cfg-kv-v"
+              disabled={busy}
+              value={form.kvCacheTypeV}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, kvCacheTypeV: e.target.value as LlamaKvCacheType }))
+              }
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            >
+              {KV_TYPES.map((k) => (
+                <option key={k} value={k}>
+                  {k}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="llama-cfg-parallel"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            >
+              {t('models:config.parallelSlotsLabel')}
+            </label>
+            <input
+              id="llama-cfg-parallel"
+              type="number"
+              min={1}
+              max={32}
+              disabled={busy}
+              value={form.parallelSlots}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, parallelSlots: Number(e.target.value) || 1 }))
+              }
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            />
+          </div>
+        </div>
+
+        {/* Sampling Presets & Parameters */}
+        <div className="grid items-end gap-3 sm:grid-cols-5">
+          <div>
+            <label
+              htmlFor="llama-cfg-preset"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            >
+              {t('models:config.samplingPresetLabel')}
+            </label>
+            <select
+              id="llama-cfg-preset"
+              disabled={busy}
+              value={form.samplingPreset}
+              onChange={(e) => {
+                const next = e.target.value as LlamaSamplingPreset;
+                if (next === 'custom') {
+                  setForm((p) => ({ ...p, samplingPreset: next }));
+                } else {
+                  setForm((p) => ({ ...p, samplingPreset: next, ...PRESET_VALUES[next] }));
+                }
+              }}
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            >
+              {PRESETS.map((preset) => (
+                <option key={preset} value={preset}>
+                  {t(`models:config.presets.${preset}`)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="llama-cfg-temp"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            >
+              {t('models:config.temperatureLabel')}
+            </label>
+            <input
+              id="llama-cfg-temp"
+              type="number"
+              step="0.05"
+              min={0}
+              max={2}
+              disabled={busy}
+              value={form.temperature}
+              onChange={(e) =>
+                setForm((p) => ({
+                  ...p,
+                  samplingPreset: 'custom',
+                  temperature: Number(e.target.value),
+                }))
+              }
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="llama-cfg-topp"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            >
+              {t('models:config.topPLabel')}
+            </label>
+            <input
+              id="llama-cfg-topp"
+              type="number"
+              step="0.05"
+              min={0}
+              max={1}
+              disabled={busy}
+              value={form.topP}
+              onChange={(e) =>
+                setForm((p) => ({
+                  ...p,
+                  samplingPreset: 'custom',
+                  topP: Number(e.target.value),
+                }))
+              }
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="llama-cfg-topk"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            >
+              {t('models:config.topKLabel')}
+            </label>
+            <input
+              id="llama-cfg-topk"
+              type="number"
+              min={0}
+              max={500}
+              disabled={busy}
+              value={form.topK}
+              onChange={(e) =>
+                setForm((p) => ({
+                  ...p,
+                  samplingPreset: 'custom',
+                  topK: Number(e.target.value),
+                }))
+              }
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="llama-cfg-repeat"
+              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+            >
+              {t('models:config.repeatPenaltyLabel')}
+            </label>
+            <input
+              id="llama-cfg-repeat"
+              type="number"
+              step="0.05"
+              min={0.5}
+              max={2.5}
+              disabled={busy}
+              value={form.repeatPenalty}
+              onChange={(e) =>
+                setForm((p) => ({
+                  ...p,
+                  samplingPreset: 'custom',
+                  repeatPenalty: Number(e.target.value),
+                }))
+              }
+              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label
+            htmlFor="llama-cfg-template"
+            className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+          >
+            {t('models:config.chatTemplateLabel')}
+          </label>
+          <textarea
+            id="llama-cfg-template"
+            rows={3}
+            disabled={busy}
+            value={form.chatTemplate ?? ''}
+            onChange={(e) => setForm((p) => ({ ...p, chatTemplate: e.target.value || null }))}
+            placeholder={t('models:config.chatTemplatePlaceholder')}
+            className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+            <input
+              id="llama-cfg-prompt-cache"
+              type="checkbox"
+              disabled={busy}
+              checked={form.promptCaching}
+              onChange={(e) => setForm((p) => ({ ...p, promptCaching: e.target.checked }))}
+              className="rounded border-zinc-300 dark:border-zinc-700"
+            />
+            {t('models:config.promptCachingLabel')}
+          </label>
+
+          <button
+            type="submit"
+            disabled={busy || !form.name.trim() || !form.modelPath.trim()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+          >
+            <Save className="h-3.5 w-3.5" />
+            {t('models:config.saveButton')}
+          </button>
+        </div>
+      </form>
+
+      {/* 2. Multi-Slot Process Supervisor & Live Telemetry */}
       <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-950/70">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
@@ -445,427 +866,6 @@ export function ModelsWorkspace() {
           </div>
         )}
       </section>
-
-      {/* 2. Per-Model Configuration Editor */}
-      <form
-        onSubmit={(e) => void handleSaveConfig(e)}
-        className="space-y-4 rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-950/70"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-medium text-zinc-900 dark:text-white">
-            {t('models:config.title')}
-          </h2>
-          {form.id && (
-            <div className="flex items-center gap-2">
-              <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
-                {t('models:config.editingBadge', { name: form.name })}
-              </span>
-              <button
-                type="button"
-                onClick={() => setForm(createDefaultForm())}
-                className="text-xs text-zinc-500 hover:underline dark:text-zinc-400"
-              >
-                {t('models:config.resetButton')}
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-3">
-          <div>
-            <label
-              htmlFor="llama-cfg-name"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.nameLabel')}
-            </label>
-            <input
-              id="llama-cfg-name"
-              type="text"
-              required
-              disabled={busy}
-              value={form.name}
-              onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-              placeholder={t('models:config.namePlaceholder')}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-role"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.roleLabel')}
-            </label>
-            <select
-              id="llama-cfg-role"
-              disabled={busy}
-              value={form.role}
-              onChange={(e) => setForm((p) => ({ ...p, role: e.target.value as LlamaModelRole }))}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            >
-              {ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {t(`models:config.roles.${r}`)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-backend"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.backendLabel')}
-            </label>
-            <select
-              id="llama-cfg-backend"
-              disabled={busy}
-              value={form.backend}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, backend: e.target.value as LlamaBackendSelection }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            >
-              {BACKEND_SELECTIONS.map((b) => (
-                <option key={b} value={b}>
-                  {t(`models:backends.${b}`)}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <div>
-          <label
-            htmlFor="llama-cfg-path"
-            className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-          >
-            {t('models:config.modelPathLabel')}
-          </label>
-          <input
-            id="llama-cfg-path"
-            type="text"
-            required
-            disabled={busy}
-            value={form.modelPath}
-            onChange={(e) => setForm((p) => ({ ...p, modelPath: e.target.value }))}
-            placeholder={t('models:config.modelPathPlaceholder')}
-            className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-          />
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          <div>
-            <label
-              htmlFor="llama-cfg-ctx"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.ctxSizeLabel')}
-            </label>
-            <input
-              id="llama-cfg-ctx"
-              type="number"
-              min={256}
-              max={1048576}
-              disabled={busy}
-              value={form.ctxSize}
-              onChange={(e) => setForm((p) => ({ ...p, ctxSize: Number(e.target.value) || 256 }))}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-ngl"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.gpuLayersLabel')}
-            </label>
-            <input
-              id="llama-cfg-ngl"
-              type="number"
-              min={-1}
-              max={999}
-              disabled={busy}
-              value={form.nGpuLayers}
-              onChange={(e) => setForm((p) => ({ ...p, nGpuLayers: Number(e.target.value) }))}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-fa"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.flashAttnLabel')}
-            </label>
-            <select
-              id="llama-cfg-fa"
-              disabled={busy}
-              value={form.flashAttn}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, flashAttn: e.target.value as LlamaFlashAttnMode }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            >
-              {FLASH_ATTN_MODES.map((m) => (
-                <option key={m} value={m}>
-                  {t(`models:config.flashAttnModes.${m}`)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-kv-k"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.kvCacheKLabel')}
-            </label>
-            <select
-              id="llama-cfg-kv-k"
-              disabled={busy}
-              value={form.kvCacheTypeK}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, kvCacheTypeK: e.target.value as LlamaKvCacheType }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            >
-              {KV_TYPES.map((k) => (
-                <option key={k} value={k}>
-                  {k}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-kv-v"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.kvCacheVLabel')}
-            </label>
-            <select
-              id="llama-cfg-kv-v"
-              disabled={busy}
-              value={form.kvCacheTypeV}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, kvCacheTypeV: e.target.value as LlamaKvCacheType }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            >
-              {KV_TYPES.map((k) => (
-                <option key={k} value={k}>
-                  {k}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-parallel"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.parallelSlotsLabel')}
-            </label>
-            <input
-              id="llama-cfg-parallel"
-              type="number"
-              min={1}
-              max={32}
-              disabled={busy}
-              value={form.parallelSlots}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, parallelSlots: Number(e.target.value) || 1 }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-        </div>
-
-        {/* Sampling Presets & Parameters */}
-        <div className="grid gap-3 sm:grid-cols-5">
-          <div>
-            <label
-              htmlFor="llama-cfg-preset"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.samplingPresetLabel')}
-            </label>
-            <select
-              id="llama-cfg-preset"
-              disabled={busy}
-              value={form.samplingPreset}
-              onChange={(e) => {
-                const next = e.target.value as LlamaSamplingPreset;
-                if (next === 'custom') {
-                  setForm((p) => ({ ...p, samplingPreset: next }));
-                } else {
-                  setForm((p) => ({ ...p, samplingPreset: next, ...PRESET_VALUES[next] }));
-                }
-              }}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            >
-              {PRESETS.map((preset) => (
-                <option key={preset} value={preset}>
-                  {t(`models:config.presets.${preset}`)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-temp"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.temperatureLabel')}
-            </label>
-            <input
-              id="llama-cfg-temp"
-              type="number"
-              step="0.05"
-              min={0}
-              max={2}
-              disabled={busy}
-              value={form.temperature}
-              onChange={(e) =>
-                setForm((p) => ({
-                  ...p,
-                  samplingPreset: 'custom',
-                  temperature: Number(e.target.value),
-                }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-topp"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.topPLabel')}
-            </label>
-            <input
-              id="llama-cfg-topp"
-              type="number"
-              step="0.05"
-              min={0}
-              max={1}
-              disabled={busy}
-              value={form.topP}
-              onChange={(e) =>
-                setForm((p) => ({
-                  ...p,
-                  samplingPreset: 'custom',
-                  topP: Number(e.target.value),
-                }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-topk"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.topKLabel')}
-            </label>
-            <input
-              id="llama-cfg-topk"
-              type="number"
-              min={0}
-              max={500}
-              disabled={busy}
-              value={form.topK}
-              onChange={(e) =>
-                setForm((p) => ({
-                  ...p,
-                  samplingPreset: 'custom',
-                  topK: Number(e.target.value),
-                }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-repeat"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.repeatPenaltyLabel')}
-            </label>
-            <input
-              id="llama-cfg-repeat"
-              type="number"
-              step="0.05"
-              min={0.5}
-              max={2.5}
-              disabled={busy}
-              value={form.repeatPenalty}
-              onChange={(e) =>
-                setForm((p) => ({
-                  ...p,
-                  samplingPreset: 'custom',
-                  repeatPenalty: Number(e.target.value),
-                }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label
-            htmlFor="llama-cfg-template"
-            className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-          >
-            {t('models:config.chatTemplateLabel')}
-          </label>
-          <textarea
-            id="llama-cfg-template"
-            rows={3}
-            disabled={busy}
-            value={form.chatTemplate ?? ''}
-            onChange={(e) => setForm((p) => ({ ...p, chatTemplate: e.target.value || null }))}
-            placeholder={t('models:config.chatTemplatePlaceholder')}
-            className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
-            <input
-              id="llama-cfg-prompt-cache"
-              type="checkbox"
-              disabled={busy}
-              checked={form.promptCaching}
-              onChange={(e) => setForm((p) => ({ ...p, promptCaching: e.target.checked }))}
-              className="rounded border-zinc-300 dark:border-zinc-700"
-            />
-            {t('models:config.promptCachingLabel')}
-          </label>
-
-          <button
-            type="submit"
-            disabled={busy || !form.name.trim() || !form.modelPath.trim()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
-          >
-            <Save className="h-3.5 w-3.5" />
-            {t('models:config.saveButton')}
-          </button>
-        </div>
-      </form>
     </div>
   );
 }

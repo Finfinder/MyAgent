@@ -41,7 +41,7 @@
     "description": "Supervise multiple concurrent llama-server instances (e.g., main Chat LLM + lightweight embedding slot) with live tok/s throughput, KV-cache usage, VRAM, and server logs.",
     "refreshButton": "Refresh Slots",
     "stopAllButton": "Stop All",
-    "emptySlots": "No model slots configured yet. Create a configuration below.",
+    "emptySlots": "No model slots configured yet. Create a configuration above.",
     "startButton": "Start",
     "stopButton": "Stop",
     "deleteButton": "Delete",

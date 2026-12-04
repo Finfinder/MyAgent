@@ -41,7 +41,7 @@
     "description": "Równoległy nadzór wielu instancji llama-server (np. główny Chat LLM + lekki model embeddingów) z pomiarem tok/s, użyciem KV-cache, VRAM i podglądem logów.",
     "refreshButton": "Odśwież sloty",
     "stopAllButton": "Zatrzymaj wszystkie",
-    "emptySlots": "Brak skonfigurowanych slotów modeli. Dodaj konfigurację poniżej.",
+    "emptySlots": "Brak skonfigurowanych slotów modeli. Dodaj konfigurację powyżej.",
     "startButton": "Uruchom",
     "stopButton": "Zatrzymaj",
     "deleteButton": "Usuń",
