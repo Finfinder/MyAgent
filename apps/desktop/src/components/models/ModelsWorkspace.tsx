@@ -414,9 +414,22 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
     (filters.minParamIdx > 0 || filters.maxParamIdx < PARAM_STOPS.length - 1 ? 1 : 0) +
     (filters.minContextIdx > 0 || filters.maxContextIdx < CONTEXT_STOPS.length - 1 ? 1 : 0);
 
-  // Filtered On-Device list (also respects search box)
+  // Filtered On-Device list (matches search, capabilities, parameters & context range)
   const filteredLocalModels = useMemo(() => {
     const q = debouncedSearch.toLowerCase();
+    const minP = filters.minParamIdx > 0 ? (PARAM_STOPS[filters.minParamIdx] ?? null) : null;
+    const maxP =
+      filters.maxParamIdx < PARAM_STOPS.length - 1
+        ? (PARAM_STOPS[filters.maxParamIdx] ?? null)
+        : null;
+    const minC = filters.minContextIdx > 0 ? (CONTEXT_STOPS[filters.minContextIdx] ?? null) : null;
+    const maxC =
+      filters.maxContextIdx < CONTEXT_STOPS.length - 1
+        ? (CONTEXT_STOPS[filters.maxContextIdx] ?? null)
+        : null;
+    const wantsReasoning = filters.capabilities.includes('reasoning');
+    const selectedModalities = filters.capabilities.filter((c) => c !== 'reasoning');
+
     return localModels.filter((m) => {
       if (
         q &&
@@ -426,15 +439,29 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
       ) {
         return false;
       }
+      if (wantsReasoning && !m.capabilities.includes('reasoning')) {
+        return false;
+      }
       if (
-        filters.capabilities.length > 0 &&
-        !m.capabilities.some((c) => filters.capabilities.includes(c))
+        selectedModalities.length > 0 &&
+        !selectedModalities.some((cap) => m.capabilities.includes(cap))
       ) {
         return false;
       }
+      if (minP !== null || maxP !== null) {
+        if (m.paramsBillions === null) return false;
+        if (minP !== null && m.paramsBillions < minP) return false;
+        if (maxP !== null && m.paramsBillions > maxP) return false;
+      }
+      if (minC !== null || maxC !== null) {
+        if (m.contextLength === null) return false;
+        const ctxK = m.contextLength / 1024;
+        if (minC !== null && ctxK < minC) return false;
+        if (maxC !== null && ctxK > maxC) return false;
+      }
       return true;
     });
-  }, [localModels, debouncedSearch, filters.capabilities]);
+  }, [localModels, debouncedSearch, filters]);
 
   const pinnedLocals = filteredLocalModels.filter((m) => m.isPinned);
   const unpinnedLocals = filteredLocalModels.filter((m) => !m.isPinned);

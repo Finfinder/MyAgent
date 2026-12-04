@@ -57,6 +57,57 @@ interface ModelDetailPaneProps {
   onDeleteLocal: (localId: string) => void;
 }
 
+function sanitizeReadmeLine(raw: string): string {
+  return (
+    raw
+      // Convert HTML anchor tags `<a href="...">Label</a>` to markdown links `[Label](url)`
+      .replace(/<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, '[$2]($1)')
+      // Remove HTML comments, images, and remaining raw HTML tags
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/!\[[^\]]*]\([^)]*\)/g, '')
+      .replace(/<img[^>]*>/gi, '')
+      .replace(/<\/?[a-z][^>]*>/gi, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .trim()
+  );
+}
+
+function InlineRichText({ text }: { text: string }) {
+  // Parse `[label](https://...)` markdown links and inline `**bold**` safely into React nodes
+  const parts = text.split(/(\[[^\]]+\]\(https?:\/\/[^)]+\)|\*\*[^*]+\*\*)/g);
+  return (
+    <>
+      {parts.map((part, idx) => {
+        const linkMatch = /^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/.exec(part);
+        if (linkMatch) {
+          return (
+            <a
+              key={idx}
+              href={linkMatch[2]}
+              target="_blank"
+              rel="noreferrer"
+              className="font-medium text-indigo-600 underline decoration-indigo-500/40 underline-offset-2 hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-300"
+            >
+              {linkMatch[1]}
+            </a>
+          );
+        }
+        if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+          return (
+            <strong key={idx} className="font-semibold text-zinc-900 dark:text-zinc-100">
+              {part.slice(2, -2)}
+            </strong>
+          );
+        }
+        return <span key={idx}>{part}</span>;
+      })}
+    </>
+  );
+}
+
 function SimpleMarkdownView({ markdown }: { markdown: string }) {
   const cleaned = stripYamlFrontmatter(markdown);
   const lines = cleaned.split('\n').slice(0, 180);
@@ -64,28 +115,28 @@ function SimpleMarkdownView({ markdown }: { markdown: string }) {
   return (
     <div className="space-y-2 text-sm leading-relaxed text-zinc-700 dark:text-zinc-300">
       {lines.map((line, idx) => {
-        const trimmed = line.trim();
-        if (!trimmed) {
-          return <div key={idx} className="h-1" />;
+        const trimmed = sanitizeReadmeLine(line);
+        if (!trimmed || trimmed === '---' || trimmed.startsWith('```')) {
+          return null;
         }
         if (trimmed.startsWith('### ')) {
           return (
             <h4 key={idx} className="pt-2 text-sm font-semibold text-zinc-900 dark:text-white">
-              {trimmed.slice(4)}
+              <InlineRichText text={trimmed.slice(4)} />
             </h4>
           );
         }
         if (trimmed.startsWith('## ')) {
           return (
             <h3 key={idx} className="pt-3 text-base font-semibold text-zinc-900 dark:text-white">
-              {trimmed.slice(3)}
+              <InlineRichText text={trimmed.slice(3)} />
             </h3>
           );
         }
         if (trimmed.startsWith('# ')) {
           return (
             <h2 key={idx} className="pt-2 text-lg font-semibold text-zinc-900 dark:text-white">
-              {trimmed.slice(2)}
+              <InlineRichText text={trimmed.slice(2)} />
             </h2>
           );
         }
@@ -93,16 +144,15 @@ function SimpleMarkdownView({ markdown }: { markdown: string }) {
           return (
             <div key={idx} className="flex gap-2 pl-2">
               <span className="text-indigo-500">•</span>
-              <span className="break-words">{trimmed.slice(2)}</span>
+              <span className="break-words">
+                <InlineRichText text={trimmed.slice(2)} />
+              </span>
             </div>
           );
         }
-        if (trimmed.startsWith('```')) {
-          return null;
-        }
         return (
           <p key={idx} className="break-words text-zinc-600 dark:text-zinc-300">
-            {trimmed}
+            <InlineRichText text={trimmed} />
           </p>
         );
       })}

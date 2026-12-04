@@ -399,10 +399,13 @@ pub enum DownloadOutcome {
 pub type HfChunkProgress<'a> = &'a (dyn Fn(u64, Option<u64>, Option<f64>) + Send + Sync);
 
 pub trait HfApiClient: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
     fn search_models(
         &self,
         search: &str,
         filter_tag: &str,
+        pipeline_tag: Option<&str>,
+        extra_tag: Option<&str>,
         sort_param: &str,
         limit: usize,
         token: Option<&str>,
@@ -474,6 +477,8 @@ impl HfApiClient for LiveHfApiClient {
         &self,
         search: &str,
         filter_tag: &str,
+        pipeline_tag: Option<&str>,
+        extra_tag: Option<&str>,
         sort_param: &str,
         limit: usize,
         token: Option<&str>,
@@ -488,6 +493,12 @@ impl HfApiClient for LiveHfApiClient {
         ];
         if !filter_tag.trim().is_empty() {
             params.push(("filter", filter_tag.to_string()));
+        }
+        if let Some(tag) = extra_tag.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(("filter", tag.to_string()));
+        }
+        if let Some(pipe) = pipeline_tag.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(("pipeline_tag", pipe.to_string()));
         }
         if !sort_param.trim().is_empty() {
             params.push(("sort", sort_param.to_string()));
@@ -873,8 +884,14 @@ pub fn infer_capabilities(
 ) -> Vec<String> {
     let lower_id = repo_id.to_lowercase();
     let lower_pipe = pipeline_tag.unwrap_or("").to_lowercase();
-    let lower_tags: Vec<String> = tags.iter().map(|t| t.to_lowercase()).collect();
-    let has_tag = |needle: &str| lower_tags.iter().any(|t| t.contains(needle));
+    // Skip key:value metadata tags (base_model:..., license:..., arxiv:..., dataset:...) so org/model names like
+    // `base_model:thinkingmachines/...` never trigger false positives on capability tags!
+    let plain_tags: Vec<String> = tags
+        .iter()
+        .filter(|t| !t.contains(':'))
+        .map(|t| t.to_lowercase())
+        .collect();
+    let has_exact_tag = |needle: &str| plain_tags.iter().any(|t| t == needle);
 
     let mut caps: Vec<String> = Vec::new();
     let push_unique = |list: &mut Vec<String>, cap: &str| {
@@ -883,10 +900,10 @@ pub fn infer_capabilities(
         }
     };
 
-    if lower_pipe == "text-to-image"
-        || lower_pipe == "image-to-image"
-        || has_tag("text-to-image")
-        || has_tag("diffusers")
+    if matches!(lower_pipe.as_str(), "text-to-image" | "image-to-image")
+        || has_exact_tag("text-to-image")
+        || has_exact_tag("image-generation")
+        || has_exact_tag("diffusers")
         || lower_id.contains("flux")
         || lower_id.contains("sdxl")
         || lower_id.contains("stable-diffusion")
@@ -896,9 +913,9 @@ pub fn infer_capabilities(
         push_unique(&mut caps, "image_gen");
     }
 
-    if lower_pipe == "text-to-video"
-        || lower_pipe == "image-to-video"
-        || has_tag("text-to-video")
+    if matches!(lower_pipe.as_str(), "text-to-video" | "image-to-video")
+        || has_exact_tag("text-to-video")
+        || has_exact_tag("video-generation")
         || lower_id.contains("wan2")
         || lower_id.contains("ltx-video")
         || lower_id.contains("hunyuanvideo")
@@ -906,9 +923,12 @@ pub fn infer_capabilities(
         push_unique(&mut caps, "video_gen");
     }
 
-    if lower_pipe == "feature-extraction"
-        || lower_pipe == "sentence-similarity"
-        || has_tag("sentence-transformers")
+    if matches!(
+        lower_pipe.as_str(),
+        "feature-extraction" | "sentence-similarity"
+    ) || has_exact_tag("sentence-transformers")
+        || has_exact_tag("embedding")
+        || has_exact_tag("text-embeddings-inference")
         || lower_id.contains("embed")
         || lower_id.contains("bge-")
         || lower_id.contains("e5-")
@@ -917,61 +937,119 @@ pub fn infer_capabilities(
         push_unique(&mut caps, "embeddings");
     }
 
-    if lower_pipe == "image-text-to-text"
-        || lower_pipe == "visual-question-answering"
-        || has_tag("vision")
-        || has_tag("multimodal")
-        || has_tag("image-text-to-text")
+    if matches!(
+        lower_pipe.as_str(),
+        "image-text-to-text" | "visual-question-answering" | "image-to-text" | "any-to-any"
+    ) || has_exact_tag("vision")
+        || has_exact_tag("multimodal")
+        || has_exact_tag("image-text-to-text")
         || lower_id.contains("-vl")
-        || lower_id.contains("vision")
         || lower_id.contains("llava")
         || lower_id.contains("pixtral")
-        || lower_id.contains("gemma-3")
-        || lower_id.contains("medgemma")
+        || lower_id.contains("-vision")
     {
         push_unique(&mut caps, "vision");
     }
 
-    if lower_pipe.contains("audio")
-        || lower_pipe.contains("speech")
-        || has_tag("audio")
-        || has_tag("tts")
+    if matches!(
+        lower_pipe.as_str(),
+        "automatic-speech-recognition"
+            | "text-to-speech"
+            | "audio-to-audio"
+            | "audio-classification"
+            | "any-to-any"
+    ) || has_exact_tag("audio")
+        || has_exact_tag("tts")
+        || has_exact_tag("asr")
+        || has_exact_tag("speech")
         || lower_id.contains("whisper")
         || lower_id.contains("kokoro")
-        || lower_id.contains("omni")
+        || lower_id.contains("-asr")
+        || lower_id.contains("-tts")
+        || lower_id.contains("-audio")
     {
         push_unique(&mut caps, "audio");
     }
 
-    if has_tag("reasoning")
-        || has_tag("thinking")
+    if has_exact_tag("reasoning")
+        || has_exact_tag("thinking")
         || lower_id.contains("-r1")
         || lower_id.contains("qwq")
-        || lower_id.contains("thinking")
+        || lower_id.contains("-thinking")
         || lower_id.contains("reason")
-        || lower_id.contains("qwen3")
-        || lower_id.contains("qwen4")
     {
         push_unique(&mut caps, "reasoning");
     }
 
-    let wants_text = caps.is_empty()
-        || lower_pipe == "text-generation"
-        || lower_pipe == "conversational"
-        || has_tag("conversational")
-        || has_tag("text-generation");
-    if wants_text
-        && !caps
-            .iter()
-            .any(|c| matches!(c.as_str(), "image_gen" | "video_gen" | "embeddings"))
-    {
+    // "text" represents Text-Only models: only assign when the model is NOT vision/audio/image_gen/video_gen/embeddings.
+    let has_non_text_modality = caps.iter().any(|c| {
+        matches!(
+            c.as_str(),
+            "vision" | "audio" | "image_gen" | "video_gen" | "embeddings"
+        )
+    });
+    if !has_non_text_modality {
         push_unique(&mut caps, "text");
     }
 
-    if caps.is_empty() {
-        push_unique(&mut caps, "text");
-    }
     caps
+}
+
+pub fn matches_capability_filter(model_caps: &[String], selected_caps: &HashSet<String>) -> bool {
+    if selected_caps.is_empty() {
+        return true;
+    }
+    let wants_reasoning = selected_caps.contains("reasoning");
+    let modalities: Vec<&String> = selected_caps
+        .iter()
+        .filter(|c| c.as_str() != "reasoning")
+        .collect();
+
+    if wants_reasoning && !model_caps.iter().any(|c| c == "reasoning") {
+        return false;
+    }
+    if !modalities.is_empty()
+        && !modalities
+            .iter()
+            .any(|m| model_caps.iter().any(|c| c == m.as_str()))
+    {
+        return false;
+    }
+    true
+}
+
+fn build_hf_search_plans(selected_caps: &HashSet<String>) -> Vec<(Option<&'static str>, Option<&'static str>)> {
+    if selected_caps.is_empty() {
+        return vec![(None, None)];
+    }
+    let wants_reasoning = selected_caps.contains("reasoning");
+    let reasoning_tag = if wants_reasoning {
+        Some("reasoning")
+    } else {
+        None
+    };
+
+    let mut plans: Vec<(Option<&'static str>, Option<&'static str>)> = Vec::new();
+    for cap in selected_caps {
+        match cap.as_str() {
+            "vision" => plans.push((Some("image-text-to-text"), reasoning_tag)),
+            "image_gen" => plans.push((Some("text-to-image"), None)),
+            "video_gen" => plans.push((Some("text-to-video"), None)),
+            "embeddings" => plans.push((Some("feature-extraction"), None)),
+            "text" => plans.push((Some("text-generation"), reasoning_tag)),
+            "audio" => {
+                plans.push((Some("automatic-speech-recognition"), None));
+                plans.push((Some("text-to-speech"), None));
+                plans.push((None, Some("audio")));
+            }
+            "reasoning" => {}
+            _ => {}
+        }
+    }
+    if plans.is_empty() && wants_reasoning {
+        plans.push((None, Some("reasoning")));
+    }
+    plans
 }
 
 pub fn infer_params_billions(item: &RawHfModelItem) -> Option<f64> {
@@ -1671,14 +1749,32 @@ impl HfHubManager {
             _ => "lastModified",
         };
         let fetch_limit = query.limit.unwrap_or(36).clamp(10, 60);
+        let selected_caps: HashSet<String> = query.capabilities.iter().cloned().collect();
+        let plans = build_hf_search_plans(&selected_caps);
+        let per_plan_limit = if plans.len() > 1 {
+            (fetch_limit / plans.len()).clamp(12, 30)
+        } else {
+            fetch_limit
+        };
 
-        let raw_items = self.client.search_models(
-            &query.search,
-            filter_tag,
-            sort_param,
-            fetch_limit,
-            token.as_deref().map(String::as_str),
-        )?;
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut raw_items: Vec<RawHfModelItem> = Vec::new();
+        for (pipeline_tag, extra_tag) in plans {
+            let batch = self.client.search_models(
+                &query.search,
+                filter_tag,
+                pipeline_tag,
+                extra_tag,
+                sort_param,
+                per_plan_limit,
+                token.as_deref().map(String::as_str),
+            )?;
+            for item in batch {
+                if seen_ids.insert(item.id.clone()) {
+                    raw_items.push(item);
+                }
+            }
+        }
 
         let mut local_by_repo: HashMap<String, (bool, u64)> = HashMap::new();
         for lm in &local_models {
@@ -1687,7 +1783,6 @@ impl HfHubManager {
             entry.1 = entry.1.saturating_add(lm.size_bytes);
         }
 
-        let selected_caps: HashSet<String> = query.capabilities.iter().cloned().collect();
         let mut results: Vec<HfModelSummary> = raw_items
             .into_iter()
             .filter_map(|item| {
@@ -1703,29 +1798,34 @@ impl HfHubManager {
                 let params_billions = infer_params_billions(&item);
                 let context_length = infer_context_length(&item);
 
-                if !selected_caps.is_empty()
-                    && !capabilities.iter().any(|c| selected_caps.contains(c))
-                {
+                if !matches_capability_filter(&capabilities, &selected_caps) {
                     return None;
                 }
-                if let (Some(min_p), Some(p)) = (query.min_params_b, params_billions) {
-                    if p < min_p {
-                        return None;
+                if query.min_params_b.is_some() || query.max_params_b.is_some() {
+                    let p = params_billions?;
+                    if let Some(min_p) = query.min_params_b {
+                        if p < min_p {
+                            return None;
+                        }
+                    }
+                    if let Some(max_p) = query.max_params_b {
+                        if p > max_p {
+                            return None;
+                        }
                     }
                 }
-                if let (Some(max_p), Some(p)) = (query.max_params_b, params_billions) {
-                    if p > max_p {
-                        return None;
+                if query.min_context_k.is_some() || query.max_context_k.is_some() {
+                    let ctx = context_length?;
+                    let ctx_k = f64::from(ctx) / 1024.0;
+                    if let Some(min_c) = query.min_context_k {
+                        if ctx_k < min_c {
+                            return None;
+                        }
                     }
-                }
-                if let (Some(min_c), Some(ctx)) = (query.min_context_k, context_length) {
-                    if (f64::from(ctx) / 1024.0) < min_c {
-                        return None;
-                    }
-                }
-                if let (Some(max_c), Some(ctx)) = (query.max_context_k, context_length) {
-                    if (f64::from(ctx) / 1024.0) > max_c {
-                        return None;
+                    if let Some(max_c) = query.max_context_k {
+                        if ctx_k > max_c {
+                            return None;
+                        }
                     }
                 }
 
@@ -1771,13 +1871,19 @@ impl HfHubManager {
             })
             .collect();
 
-        if query.format == "recommended" {
-            // Boost verified quantizers (unsloth, bartowski, ggml-org, etc.) and on-device models
-            results.sort_by(|a, b| {
-                b.verified_author
-                    .cmp(&a.verified_author)
-                    .then(b.likes.cmp(&a.likes))
-            });
+        match query.sort.as_str() {
+            "downloads" => results.sort_by_key(|b| std::cmp::Reverse(b.downloads)),
+            "likes" => results.sort_by_key(|b| std::cmp::Reverse(b.likes)),
+            "newest" => results.sort_by(|a, b| b.created_at.cmp(&a.created_at)),
+            "updated" => results.sort_by(|a, b| b.last_modified.cmp(&a.last_modified)),
+            _ if query.format == "recommended" => {
+                results.sort_by(|a, b| {
+                    b.verified_author
+                        .cmp(&a.verified_author)
+                        .then(b.likes.cmp(&a.likes))
+                });
+            }
+            _ => {}
         }
 
         Ok(results)
@@ -2693,6 +2799,8 @@ mod tests {
             &self,
             _search: &str,
             _filter_tag: &str,
+            _pipeline_tag: Option<&str>,
+            _extra_tag: Option<&str>,
             _sort_param: &str,
             _limit: usize,
             token: Option<&str>,
@@ -2829,6 +2937,57 @@ mod tests {
 
         let mac_intel = supported_formats_for_platform("macos", "x86_64", "cpu");
         assert_eq!(mac_intel.formats, vec!["gguf"]);
+    }
+
+    #[test]
+    fn capability_inference_and_filtering_separate_vision_text_only_and_ignore_base_model_tags() {
+        // Multimodal vision model with conversational + base_model:thinkingmachines must be vision (NOT text-only, NOT reasoning)
+        let vision_caps = infer_capabilities(
+            "unsloth/Inkling-2-Mini-GGUF",
+            Some("image-text-to-text"),
+            &[
+                "conversational".to_string(),
+                "image-text-to-text".to_string(),
+                "base_model:thinkingmachines/Inkling-2-Mini".to_string(),
+            ],
+        );
+        assert!(vision_caps.contains(&"vision".to_string()));
+        assert!(!vision_caps.contains(&"text".to_string()));
+        assert!(!vision_caps.contains(&"reasoning".to_string()));
+
+        // Plain text-generation model must be text-only (NOT vision)
+        let text_caps = infer_capabilities(
+            "orcarouter/Qwen4-35B-A3B-abliterated-GGUF",
+            Some("text-generation"),
+            &["text-generation".to_string(), "conversational".to_string(), "reasoning".to_string()],
+        );
+        assert!(text_caps.contains(&"text".to_string()));
+        assert!(text_caps.contains(&"reasoning".to_string()));
+        assert!(!text_caps.contains(&"vision".to_string()));
+
+        let vision_only: HashSet<String> = ["vision".to_string()].into_iter().collect();
+        assert!(matches_capability_filter(&vision_caps, &vision_only));
+        assert!(!matches_capability_filter(&text_caps, &vision_only));
+
+        let text_only: HashSet<String> = ["text".to_string()].into_iter().collect();
+        assert!(matches_capability_filter(&text_caps, &text_only));
+        assert!(!matches_capability_filter(&vision_caps, &text_only));
+
+        // Verify server-side HF query plans include pipeline_tag for each modality
+        assert_eq!(
+            build_hf_search_plans(&vision_only),
+            vec![(Some("image-text-to-text"), None)]
+        );
+        let image_gen_only: HashSet<String> = ["image_gen".to_string()].into_iter().collect();
+        assert_eq!(
+            build_hf_search_plans(&image_gen_only),
+            vec![(Some("text-to-image"), None)]
+        );
+        let embed_only: HashSet<String> = ["embeddings".to_string()].into_iter().collect();
+        assert_eq!(
+            build_hf_search_plans(&embed_only),
+            vec![(Some("feature-extraction"), None)]
+        );
     }
 
     #[test]

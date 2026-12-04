@@ -56,6 +56,17 @@ test.describe('Models Hub, HF Downloader, Run Settings & llama-server Supervisor
     await expect(filtersPopover).toBeVisible();
     await expect(filtersPopover).not.toContainText('Uploader');
     await expect(filtersPopover).not.toContainText('Datasets only');
+    // Vision filter MUST show multimodal Qwen4 and MUST hide text-only Llama-3.3-8B-Text-GGUF
+    await filtersPopover.getByTestId('filter-cap-vision').click();
+    await expect(page.getByTestId('discover-item-Qwen4-35B-A3B-GGUF')).toBeVisible();
+    await expect(page.getByTestId('discover-item-Llama-3.3-8B-Text-GGUF')).toHaveCount(0);
+    // Switching to Text only MUST show Llama-3.3-8B-Text-GGUF and hide Vision Qwen4
+    await filtersPopover.getByTestId('filter-cap-vision').click();
+    await filtersPopover.getByTestId('filter-cap-text').click();
+    await expect(page.getByTestId('discover-item-Llama-3.3-8B-Text-GGUF')).toBeVisible();
+    await expect(page.getByTestId('discover-item-Qwen4-35B-A3B-GGUF')).toHaveCount(0);
+    // Image gen filter
+    await filtersPopover.getByTestId('filter-cap-text').click();
     await filtersPopover.getByTestId('filter-cap-image_gen').click();
     await expect(page.getByTestId('discover-item-MiniMax-H3-Image-GGUF')).toBeVisible();
     await expect(page.getByTestId('discover-item-Qwen4-35B-A3B-GGUF')).toHaveCount(0);
