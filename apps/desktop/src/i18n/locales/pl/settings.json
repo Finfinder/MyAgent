@@ -213,5 +213,44 @@
       "rejected": "Odrzucone",
       "expired": "Wygasłe"
     }
+  },
+  "sandbox": {
+    "sectionTitle": "Menedżer Piaskownicy (Sandbox Manager)",
+    "sectionDescription": "Izolowane wykonywanie komend i narzędzi w Docker / Podman / WSL2 lub natywnie w Windows AppContainer + Job Objects (zero-config bez Dockera) z limitami CPU/RAM, sieci i jawnym montowaniem folderów.",
+    "refreshButton": "Wykryj środowiska",
+    "detectedRuntimesTitle": "Wykryte środowiska izolacji",
+    "recommendedBadge": "Zalecane: {{backend}}",
+    "availableLabel": "Dostępne",
+    "unavailableLabel": "Niedostępne",
+    "backendLabel": "Preferowany backend",
+    "memoryLimitLabel": "Limit RAM (MB)",
+    "cpuLimitLabel": "Limit CPU (%)",
+    "timeoutLabel": "Timeout (sek.)",
+    "containerImageLabel": "Obraz kontenera (Docker / Podman)",
+    "networkToggleLabel": "Zezwól na dostęp do sieci w piaskownicy",
+    "saveConfigButton": "Zapisz ustawienia piaskownicy",
+    "savedNotice": "Zapisano",
+    "testRunnerTitle": "Test izolacji piaskownicy",
+    "mountHostLabel": "Opcjonalny folder hosta (zgodny z politykami)",
+    "mountHostPlaceholder": "np. C:\\Work\\DocsRO",
+    "mountTargetLabel": "Ścieżka w kontenerze",
+    "mountModeLabel": "Tryb montowania",
+    "mountModes": {
+      "ro": "Tylko odczyt (:ro)",
+      "rw": "Odczyt i zapis (:rw)"
+    },
+    "commandLabel": "Polecenie do uruchomienia w piaskownicy",
+    "commandPlaceholder": "np. echo sandbox_ready",
+    "runButton": "Uruchom w piaskownicy",
+    "timedOutLabel": "Przekroczono timeout (zakończono procesy)",
+    "exitCodeLabel": "Kod wyjścia: {{code}}",
+    "durationLabel": "{{ms}} ms",
+    "backends": {
+      "auto": "Auto (najlepszy dostępny)",
+      "docker": "Docker Engine",
+      "podman": "Podman",
+      "wsl2": "WSL2",
+      "windows_native": "Windows AppContainer + Job Objects"
+    }
   }
 }

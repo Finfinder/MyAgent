@@ -89,6 +89,18 @@ export interface MockTauriState {
     nextApprovalId: number;
     approvals: MockHitlApprovalRecord[];
   };
+  sandbox: {
+    config: {
+      preferredBackend: 'auto' | 'docker' | 'podman' | 'wsl2' | 'windows_native';
+      memoryLimitMb: number;
+      cpuLimitPercent: number;
+      maxProcesses: number;
+      timeoutSeconds: number;
+      networkEnabled: boolean;
+      containerImage: string;
+    };
+    nextRunId: number;
+  };
   auditLogs: MockAuditLogRecord[];
   invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }>;
 }
@@ -155,6 +167,18 @@ export async function installTauriMock(
       hitl: {
         nextApprovalId: 1,
         approvals: [],
+      },
+      sandbox: {
+        config: {
+          preferredBackend: 'auto',
+          memoryLimitMb: 512,
+          cpuLimitPercent: 50,
+          maxProcesses: 32,
+          timeoutSeconds: 30,
+          networkEnabled: false,
+          containerImage: 'alpine:3.20',
+        },
+        nextRunId: 1,
       },
       auditLogs: [],
       invokedCommands: [],
@@ -692,6 +716,106 @@ export async function installTauriMock(
           );
           saveState(state);
           return structuredClone(req);
+        }
+
+        case 'get_sandbox_environment':
+          return {
+            platform: 'windows',
+            recommendedBackend: 'windows_native',
+            backends: [
+              {
+                backend: 'docker',
+                available: false,
+                version: null,
+                details: 'Docker daemon not running',
+              },
+              {
+                backend: 'podman',
+                available: false,
+                version: null,
+                details: 'Podman CLI not installed',
+              },
+              {
+                backend: 'wsl2',
+                available: true,
+                version: 'WSL2 (Ubuntu)',
+                details: 'WSL2 Linux kernel available',
+              },
+              {
+                backend: 'windows_native',
+                available: true,
+                version: 'AppContainer + Job Objects',
+                details: 'Zero-config Windows kernel isolation (no Docker required)',
+              },
+            ],
+          };
+
+        case 'get_sandbox_config':
+          return structuredClone(state.sandbox.config);
+
+        case 'set_sandbox_config': {
+          const next = args.config as MockTauriState['sandbox']['config'];
+          state.sandbox.config = structuredClone(next);
+          appendAudit(
+            'user',
+            'sandbox.config.update',
+            next.preferredBackend,
+            'ok',
+            `mem=${next.memoryLimitMb}MB;cpu=${next.cpuLimitPercent}%;net=${next.networkEnabled}`,
+          );
+          saveState(state);
+          return structuredClone(state.sandbox.config);
+        }
+
+        case 'run_sandbox_command': {
+          const command = String(args.command ?? '').trim();
+          const mounts = (args.mounts ?? []) as Array<{
+            hostPath: string;
+            containerPath: string;
+            mode: 'ro' | 'rw';
+          }>;
+          for (const m of mounts) {
+            const matched = state.fsPolicies.rules.find(
+              (r) => r.rootPath.toLowerCase() === m.hostPath.toLowerCase(),
+            );
+            if (!matched) {
+              throw new Error(
+                `Sandbox mount denied: host path is not covered by any configured folder policy: ${m.hostPath}`,
+              );
+            }
+            if (m.mode === 'rw' && matched.tier !== 'full') {
+              throw new Error(
+                `Sandbox mount denied: :rw mount requires 'full' folder policy (got '${matched.tier}')`,
+              );
+            }
+          }
+          const runSeq = state.sandbox.nextRunId++;
+          const runId = `sbx-mock-${runSeq}`;
+          const cfg =
+            (args.configOverride as MockTauriState['sandbox']['config'] | null) ??
+            state.sandbox.config;
+          const backendUsed =
+            cfg.preferredBackend === 'auto' ? 'windows_native' : cfg.preferredBackend;
+          appendAudit(
+            'user',
+            'sandbox.execute',
+            command,
+            'ok',
+            `run_id=${runId};backend=${backendUsed}`,
+          );
+          saveState(state);
+          return {
+            runId,
+            backendUsed,
+            exitCode: 0,
+            timedOut: false,
+            stdout: `sandbox_out: ${command}\n`,
+            stderr: '',
+            durationMs: 42,
+            scratchDir: `C:\\Temp\\myagent-sandboxes\\${runId}`,
+            networkEnabled: cfg.networkEnabled,
+            mountsApplied: mounts,
+          };
         }
 
         case 'set_vault_master_password': {
