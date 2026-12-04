@@ -1015,6 +1015,7 @@ export async function installTauriMock(
         case 'get_llama_binary_status':
           return {
             recommendedBackend: 'cuda',
+            supportedBackends: ['cuda', 'vulkan', 'cpu'],
             detectedGpuSummary: 'NVIDIA GeForce RTX 4090',
             installedBinaries: structuredClone(state.llama.installedBinaries),
             latestRelease: null,
@@ -1251,6 +1252,7 @@ export async function installTauriMock(
             os: 'windows',
             arch: 'x86_64',
             recommendedBackend: 'cuda',
+            supportedBackends: ['cuda', 'vulkan', 'cpu'],
             formats: ['gguf'],
           };
 

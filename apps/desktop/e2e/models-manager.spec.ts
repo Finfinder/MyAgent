@@ -10,11 +10,22 @@ test.describe('Models Hub, HF Downloader, Run Settings & llama-server Supervisor
   test('configures HF token & llama-server binary in Settings, filters & downloads HF GGUF models, configures Run Settings, and auto-navigates on Load model', async ({
     page,
   }) => {
-    // 1. Settings -> Hardware & GPU: install CUDA binary + save & verify HF token
+    // 1. Settings -> Hardware & GPU: verify backend dropdowns ONLY show hardware-supported backends (CUDA, Vulkan, CPU — NO ROCm / Metal)
     await page.getByRole('tab', { name: 'Sprzęt i GPU' }).click();
     await expect(
       page.getByRole('heading', { name: 'Menedżer binariów llama-server' }),
     ).toBeVisible();
+    const hwBackendSelect = page.locator('#compute-backend-select');
+    await expect(hwBackendSelect.locator('option[value="cuda"]')).toHaveCount(1);
+    await expect(hwBackendSelect.locator('option[value="vulkan"]')).toHaveCount(1);
+    await expect(hwBackendSelect.locator('option[value="cpu"]')).toHaveCount(1);
+    await expect(hwBackendSelect.locator('option[value="rocm"]')).toHaveCount(0);
+    await expect(hwBackendSelect.locator('option[value="metal"]')).toHaveCount(0);
+
+    const binBackendSelect = page.locator('#llama-binary-backend');
+    await expect(binBackendSelect.locator('option[value="cuda"]')).toHaveCount(1);
+    await expect(binBackendSelect.locator('option[value="rocm"]')).toHaveCount(0);
+    await expect(binBackendSelect.locator('option[value="metal"]')).toHaveCount(0);
     await page.getByRole('button', { name: 'Sprawdź aktualizacje' }).click();
     await expect(page.getByText('Dostępna aktualizacja: b5120')).toBeVisible();
     await page.getByRole('button', { name: 'Pobierz i zweryfikuj' }).click();
@@ -141,6 +152,15 @@ test.describe('Models Hub, HF Downloader, Run Settings & llama-server Supervisor
     await modal.getByTestId('run-module-agents').click();
     await expect(modal.getByTestId('run-module-agents')).toHaveAttribute('aria-pressed', 'true');
     await expect(modal.getByTestId('run-module-video')).toHaveCount(0);
+
+    // Backend dropdown in Run Settings MUST exclude ROCm & Metal on Windows + NVIDIA
+    const runBackendSelect = modal.getByTestId('run-backend-select');
+    await expect(runBackendSelect.locator('option[value="auto"]')).toHaveCount(1);
+    await expect(runBackendSelect.locator('option[value="cuda"]')).toHaveCount(1);
+    await expect(runBackendSelect.locator('option[value="vulkan"]')).toHaveCount(1);
+    await expect(runBackendSelect.locator('option[value="cpu"]')).toHaveCount(1);
+    await expect(runBackendSelect.locator('option[value="rocm"]')).toHaveCount(0);
+    await expect(runBackendSelect.locator('option[value="metal"]')).toHaveCount(0);
 
     // Toggle Advanced settings and verify MEMORY / SPEED / OUTPUT / SERVER sections appear
     await expect(modal.getByTestId('run-advanced-sections')).toHaveCount(0);

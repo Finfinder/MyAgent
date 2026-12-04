@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import {
   VramEstimateResponseSchema,
   type HfCapability,
+  type LlamaBackend,
   type LlamaBackendSelection,
   type LlamaFlashAttnMode,
   type LlamaGpuMemoryMode,
@@ -34,14 +35,6 @@ const SAMPLING_PRESETS: Record<
   coding: { temperature: 0.15, topP: 0.9, topK: 40, repeatPenalty: 1.05 },
 };
 
-const BACKEND_OPTIONS: readonly LlamaBackendSelection[] = [
-  'auto',
-  'cuda',
-  'vulkan',
-  'rocm',
-  'metal',
-  'cpu',
-];
 const KV_OPTIONS: readonly LlamaKvCacheType[] = ['f16', 'q8_0', 'q4_0'];
 const FLASH_OPTIONS: readonly LlamaFlashAttnMode[] = ['auto', 'on', 'off'];
 const GPU_MEM_OPTIONS: readonly LlamaGpuMemoryMode[] = [
@@ -57,6 +50,7 @@ export interface RunSettingsTarget {
   title: string;
   quantTag: string | null;
   capabilities: HfCapability[];
+  supportedBackends: LlamaBackend[];
   modelSizeBytes: number;
   paramsBillions: number | null;
   defaultContextLength: number;
@@ -105,9 +99,16 @@ export function ModelRunSettingsModal({
       const normalizedTab: ModelTargetTab = compatibleTabs.includes(rawTab)
         ? rawTab
         : (compatibleTabs[0] ?? 'models');
+      const allowedBackends: LlamaBackendSelection[] = ['auto', ...target.supportedBackends];
+      const normalizedBackend: LlamaBackendSelection = allowedBackends.includes(
+        target.initialConfig.backend,
+      )
+        ? target.initialConfig.backend
+        : 'auto';
 
       setForm({
         ...target.initialConfig,
+        backend: normalizedBackend,
         assignedModules: normalizedModules,
         targetTab: normalizedTab,
       });
@@ -172,6 +173,7 @@ export function ModelRunSettingsModal({
 
   const compatibleModules = getCompatibleModulesForCapabilities(target.capabilities);
   const compatibleTargetTabs = getCompatibleTargetTabsForCapabilities(target.capabilities);
+  const compatibleBackends: LlamaBackendSelection[] = ['auto', ...target.supportedBackends];
   const activeAssignedModules = form.assignedModules ?? [compatibleModules[0] ?? 'chats'];
   const maxCtxSlider = Math.max(target.defaultContextLength, 131072, form.ctxSize);
 
@@ -448,12 +450,13 @@ export function ModelRunSettingsModal({
                 </span>
                 <select
                   value={form.backend}
+                  data-testid="run-backend-select"
                   onChange={(e) =>
                     setForm({ ...form, backend: e.target.value as LlamaBackendSelection })
                   }
                   className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                 >
-                  {BACKEND_OPTIONS.map((b) => (
+                  {compatibleBackends.map((b) => (
                     <option key={b} value={b}>
                       {t(`backends.${b}`)}
                     </option>

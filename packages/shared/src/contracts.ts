@@ -476,6 +476,7 @@ export type LlamaReleaseInfo = z.infer<typeof LlamaReleaseInfoSchema>;
 
 export const LlamaBinaryStatusSchema = z.object({
   recommendedBackend: LlamaBackendSchema,
+  supportedBackends: z.array(LlamaBackendSchema).min(1),
   detectedGpuSummary: z.string(),
   installedBinaries: z.array(LlamaBinaryRecordSchema),
   latestRelease: LlamaReleaseInfoSchema.nullable(),
@@ -699,6 +700,7 @@ export const HfSupportedFormatsSchema = z.object({
   os: z.string().min(1),
   arch: z.string().min(1),
   recommendedBackend: LlamaBackendSchema,
+  supportedBackends: z.array(LlamaBackendSchema).min(1),
   formats: z.array(HfNativeFormatSchema).min(1),
 });
 export type HfSupportedFormats = z.infer<typeof HfSupportedFormatsSchema>;

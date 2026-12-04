@@ -15,6 +15,7 @@ describe('llama-server & Hugging Face Model Hub Zod contracts', () => {
   it('validates binary status, extended model config, and live slot telemetry schemas', () => {
     const binStatus = LlamaBinaryStatusSchema.parse({
       recommendedBackend: 'cuda',
+      supportedBackends: ['cuda', 'vulkan', 'cpu'],
       detectedGpuSummary: 'NVIDIA GeForce RTX 4090',
       installedBinaries: [
         {
@@ -134,6 +135,7 @@ describe('llama-server & Hugging Face Model Hub Zod contracts', () => {
       os: 'windows',
       arch: 'x86_64',
       recommendedBackend: 'cuda',
+      supportedBackends: ['cuda', 'vulkan', 'cpu'],
       formats: ['gguf'],
     });
     expect(formats.formats).toEqual(['gguf']);

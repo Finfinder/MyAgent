@@ -84,6 +84,7 @@ pub struct LlamaReleaseInfo {
 #[serde(rename_all = "camelCase")]
 pub struct LlamaBinaryStatus {
     pub recommended_backend: String,
+    pub supported_backends: Vec<String>,
     pub detected_gpu_summary: String,
     pub installed_binaries: Vec<LlamaBinaryRecord>,
     pub latest_release: Option<LlamaReleaseInfo>,
@@ -475,6 +476,55 @@ impl ReleaseFetcher for GithubReleaseFetcher {
 // -----------------------------------------------------------------------------
 // Hardware Backend Recommendation & Release Asset Selection
 // -----------------------------------------------------------------------------
+
+/// Computes the exact list of compute backends natively supported on the host OS & detected GPU(s).
+/// Prevents showing e.g. Apple Metal or AMD ROCm on a Windows + NVIDIA machine.
+pub fn supported_backends_for_hardware(telemetry: &HardwareTelemetry, os: &str) -> Vec<String> {
+    if os == "macos" {
+        return vec!["metal".to_string(), "cpu".to_string()];
+    }
+
+    let mut backends: Vec<String> = Vec::new();
+    let mut has_nvidia = false;
+    let mut has_amd = false;
+    let mut has_any_gpu = false;
+
+    for gpu in &telemetry.gpus {
+        let lower = gpu.name.to_ascii_lowercase();
+        if lower.trim().is_empty() {
+            continue;
+        }
+        has_any_gpu = true;
+        if lower.contains("nvidia")
+            || lower.contains("geforce")
+            || lower.contains("rtx")
+            || lower.contains("gtx")
+            || lower.contains("quadro")
+            || lower.contains("tesla")
+        {
+            has_nvidia = true;
+        }
+        if lower.contains("amd")
+            || lower.contains("radeon")
+            || lower.contains("rx ")
+            || lower.contains("instinct")
+        {
+            has_amd = true;
+        }
+    }
+
+    if has_nvidia {
+        backends.push("cuda".to_string());
+    }
+    if has_amd {
+        backends.push("rocm".to_string());
+    }
+    if has_any_gpu {
+        backends.push("vulkan".to_string());
+    }
+    backends.push("cpu".to_string());
+    backends
+}
 
 pub fn recommend_backend_from_telemetry(
     telemetry: &HardwareTelemetry,
@@ -1300,10 +1350,12 @@ impl LlamaManager {
     ) -> Result<LlamaBinaryStatus, LlamaError> {
         let (recommended_backend, detected_gpu_summary) =
             recommend_backend_from_telemetry(telemetry, std::env::consts::OS, preferred_setting);
+        let supported_backends = supported_backends_for_hardware(telemetry, std::env::consts::OS);
         let installed_binaries = list_installed_binaries(conn)?;
         let latest_release = self.cached_release.lock().ok().and_then(|g| g.clone());
         Ok(LlamaBinaryStatus {
             recommended_backend,
+            supported_backends,
             detected_gpu_summary,
             installed_binaries,
             latest_release,
@@ -2648,6 +2700,38 @@ mod tests {
             )
             .0,
             "cuda"
+        );
+        assert_eq!(
+            supported_backends_for_hardware(
+                &sample_telemetry(Some("NVIDIA GeForce RTX 4070")),
+                "windows"
+            ),
+            vec!["cuda", "vulkan", "cpu"]
+        );
+        assert_eq!(
+            supported_backends_for_hardware(
+                &sample_telemetry(Some("AMD Radeon RX 7900 XTX")),
+                "windows"
+            ),
+            vec!["rocm", "vulkan", "cpu"]
+        );
+        assert_eq!(
+            supported_backends_for_hardware(
+                &sample_telemetry(Some("Intel Arc A770")),
+                "windows"
+            ),
+            vec!["vulkan", "cpu"]
+        );
+        assert_eq!(
+            supported_backends_for_hardware(
+                &sample_telemetry(Some("Apple M4 Max")),
+                "macos"
+            ),
+            vec!["metal", "cpu"]
+        );
+        assert_eq!(
+            supported_backends_for_hardware(&sample_telemetry(None), "windows"),
+            vec!["cpu"]
         );
         assert_eq!(
             recommend_backend_from_telemetry(

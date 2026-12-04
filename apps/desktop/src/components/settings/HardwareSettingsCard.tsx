@@ -1,7 +1,15 @@
+import { invoke } from '@tauri-apps/api/core';
 import { Cpu, Gauge, Thermometer } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { AppSettings, ComputeBackend, HardwareTelemetry } from '@myagent/shared';
+import {
+  LlamaBinaryStatusSchema,
+  type AppSettings,
+  type ComputeBackend,
+  type HardwareTelemetry,
+  type LlamaBackend,
+  type LlamaBinaryStatus,
+} from '@myagent/shared';
 import { formatGb } from '../layout/TelemetryFooter';
 
 interface HardwareSettingsCardProps {
@@ -11,7 +19,9 @@ interface HardwareSettingsCardProps {
   onUpdate: (next: AppSettings) => Promise<void>;
 }
 
-const BACKENDS: readonly ComputeBackend[] = ['auto', 'cuda', 'vulkan', 'rocm', 'metal', 'cpu'];
+function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
 
 export function HardwareSettingsCard({
   settings,
@@ -20,6 +30,7 @@ export function HardwareSettingsCard({
   onUpdate,
 }: HardwareSettingsCardProps) {
   const { t } = useTranslation(['settings', 'common']);
+  const [supportedBackends, setSupportedBackends] = useState<LlamaBackend[] | null>(null);
   const [vramInput, setVramInput] = useState(
     settings.vramLimitGb === null ? '' : String(settings.vramLimitGb),
   );
@@ -30,6 +41,31 @@ export function HardwareSettingsCard({
   useEffect(() => {
     setVramInput(settings.vramLimitGb === null ? '' : String(settings.vramLimitGb));
   }, [settings.vramLimitGb]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    void invoke<LlamaBinaryStatus>('get_llama_binary_status')
+      .then((raw) => {
+        if (!active) return;
+        const parsed = LlamaBinaryStatusSchema.parse(raw);
+        setSupportedBackends(parsed.supportedBackends);
+      })
+      .catch(() => {
+        // Fallback derived below
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const availableBackends = useMemo<ComputeBackend[]>(() => {
+    const base: ComputeBackend[] = ['auto', ...(supportedBackends ?? ['cpu'])];
+    if (!base.includes(settings.computeBackend)) {
+      base.push(settings.computeBackend);
+    }
+    return base;
+  }, [supportedBackends, settings.computeBackend]);
 
   const isDisabled = disabled || saving;
 
@@ -105,7 +141,7 @@ export function HardwareSettingsCard({
             onChange={(e) => void handleBackendChange(e.target.value as ComputeBackend)}
             className="mt-1.5 w-full rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-2 text-sm text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
           >
-            {BACKENDS.map((backend) => (
+            {availableBackends.map((backend) => (
               <option key={backend} value={backend}>
                 {t(`settings:hardware.backends.${backend}`)}
               </option>

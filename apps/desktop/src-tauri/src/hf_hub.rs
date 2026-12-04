@@ -15,7 +15,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::db;
-use crate::llama_manager::recommend_backend_from_telemetry;
+use crate::llama_manager::{recommend_backend_from_telemetry, supported_backends_for_hardware};
 use crate::scrubber::SecretScrubber;
 use crate::telemetry::HardwareTelemetry;
 use crate::vault::{CredentialVault, VaultEntryInput, VaultError};
@@ -108,6 +108,7 @@ pub struct HfSupportedFormats {
     pub os: String,
     pub arch: String,
     pub recommended_backend: String,
+    pub supported_backends: Vec<String>,
     pub formats: Vec<String>,
 }
 
@@ -799,6 +800,7 @@ pub fn supported_formats_for_platform(
     os: &str,
     arch: &str,
     recommended_backend: &str,
+    supported_backends: Vec<String>,
 ) -> HfSupportedFormats {
     let mut formats = vec!["gguf".to_string()];
     if os == "macos" && arch == "aarch64" && recommended_backend == "metal" {
@@ -808,6 +810,7 @@ pub fn supported_formats_for_platform(
         os: os.to_string(),
         arch: arch.to_string(),
         recommended_backend: recommended_backend.to_string(),
+        supported_backends,
         formats,
     }
 }
@@ -1453,10 +1456,12 @@ impl HfHubManager {
     ) -> HfSupportedFormats {
         let (recommended_backend, _) =
             recommend_backend_from_telemetry(telemetry, std::env::consts::OS, preferred_setting);
+        let supported_backends = supported_backends_for_hardware(telemetry, std::env::consts::OS);
         supported_formats_for_platform(
             std::env::consts::OS,
             std::env::consts::ARCH,
             &recommended_backend,
+            supported_backends,
         )
     }
 
@@ -3429,16 +3434,37 @@ mod tests {
 
     #[test]
     fn platform_formats_exclude_mlx_on_windows_and_linux_and_include_on_apple_silicon() {
-        let win = supported_formats_for_platform("windows", "x86_64", "cuda");
+        let win = supported_formats_for_platform(
+            "windows",
+            "x86_64",
+            "cuda",
+            vec!["cuda".to_string(), "vulkan".to_string(), "cpu".to_string()],
+        );
         assert_eq!(win.formats, vec!["gguf"]);
+        assert_eq!(win.supported_backends, vec!["cuda", "vulkan", "cpu"]);
 
-        let linux = supported_formats_for_platform("linux", "x86_64", "vulkan");
+        let linux = supported_formats_for_platform(
+            "linux",
+            "x86_64",
+            "vulkan",
+            vec!["vulkan".to_string(), "cpu".to_string()],
+        );
         assert_eq!(linux.formats, vec!["gguf"]);
 
-        let mac_arm = supported_formats_for_platform("macos", "aarch64", "metal");
+        let mac_arm = supported_formats_for_platform(
+            "macos",
+            "aarch64",
+            "metal",
+            vec!["metal".to_string(), "cpu".to_string()],
+        );
         assert_eq!(mac_arm.formats, vec!["gguf", "mlx"]);
 
-        let mac_intel = supported_formats_for_platform("macos", "x86_64", "cpu");
+        let mac_intel = supported_formats_for_platform(
+            "macos",
+            "x86_64",
+            "cpu",
+            vec!["metal".to_string(), "cpu".to_string()],
+        );
         assert_eq!(mac_intel.formats, vec!["gguf"]);
     }
 

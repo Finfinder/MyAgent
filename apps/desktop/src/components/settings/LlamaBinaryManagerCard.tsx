@@ -18,7 +18,7 @@ interface LlamaBinaryManagerCardProps {
   onBinaryMutated?: () => void;
 }
 
-const BACKENDS: readonly LlamaBackend[] = ['cuda', 'vulkan', 'rocm', 'metal', 'cpu'];
+const FALLBACK_BACKENDS: readonly LlamaBackend[] = ['cpu'];
 
 function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -206,7 +206,7 @@ export function LlamaBinaryManagerCard({ onBinaryMutated }: LlamaBinaryManagerCa
             }}
             className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
           >
-            {BACKENDS.map((b) => (
+            {(binaryStatus?.supportedBackends ?? FALLBACK_BACKENDS).map((b) => (
               <option key={b} value={b}>
                 {t(`backends.${b}`)}
               </option>

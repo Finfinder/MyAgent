@@ -157,6 +157,7 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
     os: 'windows',
     arch: 'x86_64',
     recommendedBackend: 'cuda',
+    supportedBackends: ['cuda', 'vulkan', 'cpu'],
     formats: ['gguf'],
   });
   const [downloadSettings, setDownloadSettings] = useState<HfDownloadSettings>({
@@ -793,6 +794,7 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
       title: modelDetail.summary.repoName,
       quantTag: quant.quantTag,
       capabilities: modelDetail.summary.capabilities,
+      supportedBackends: supportedFormats.supportedBackends,
       modelSizeBytes: quant.sizeBytes || matchingLocal?.sizeBytes || 4 * 1024 ** 3,
       paramsBillions: modelDetail.summary.paramsBillions,
       defaultContextLength: modelDetail.summary.contextLength ?? 32768,
@@ -807,6 +809,7 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
       title: cfg.name,
       quantTag: cfg.quantTag ?? null,
       capabilities: matchingLocal?.capabilities ?? inferCapabilitiesFromRole(cfg.role),
+      supportedBackends: supportedFormats.supportedBackends,
       modelSizeBytes: matchingLocal?.sizeBytes ?? 4 * 1024 ** 3,
       paramsBillions: matchingLocal?.paramsBillions ?? null,
       defaultContextLength: matchingLocal?.contextLength ?? cfg.ctxSize,
