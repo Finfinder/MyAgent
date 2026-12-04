@@ -513,6 +513,15 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
         }
       }
 
+      const focusAndReveal = (itemId: string) => {
+        const el = modelItemRefs.current.get(itemId);
+        if (!el) return;
+        const focusTarget =
+          el instanceof HTMLButtonElement ? el : el.querySelector<HTMLButtonElement>('button');
+        focusTarget?.focus({ preventScroll: true });
+        el.scrollIntoView({ block: 'nearest' });
+      };
+
       if (hubTab === 'discover') {
         if (discoverModels.length === 0) return;
         const currentIdx = discoverModels.findIndex((m) => m.id === selectedRepoId);
@@ -532,7 +541,7 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
         if (nextModel.id !== selectedRepoId) {
           setSelectedRepoId(nextModel.id);
         }
-        modelItemRefs.current.get(nextModel.id)?.scrollIntoView({ block: 'nearest' });
+        focusAndReveal(nextModel.id);
       } else {
         if (orderedLocalModels.length === 0) return;
         const currentIdx = orderedLocalModels.findIndex((m) => m.id === selectedLocalId);
@@ -552,7 +561,7 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
         if (nextModel.id !== selectedLocalId) {
           setSelectedLocalId(nextModel.id);
         }
-        modelItemRefs.current.get(nextModel.id)?.scrollIntoView({ block: 'nearest' });
+        focusAndReveal(nextModel.id);
       }
     };
 
@@ -916,8 +925,9 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
       >
         <button
           type="button"
+          tabIndex={selected ? 0 : -1}
           onClick={() => setSelectedLocalId(item.id)}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/80"
         >
           <div
             className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border text-xs font-bold ${accent.bg} ${accent.text}`}
@@ -1379,9 +1389,10 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
                         type="button"
                         role="option"
                         aria-selected={selected}
+                        tabIndex={selected ? 0 : -1}
                         onClick={() => setSelectedRepoId(model.id)}
                         data-testid={`discover-item-${model.repoName}`}
-                        className={`flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                        className={`flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/80 ${
                           selected
                             ? 'border-indigo-500/50 bg-indigo-500/10 dark:border-indigo-500/40 dark:bg-indigo-500/15'
                             : 'border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70'

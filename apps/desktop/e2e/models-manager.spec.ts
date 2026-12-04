@@ -79,8 +79,10 @@ test.describe('Models Hub, HF Downloader, Run Settings & llama-server Supervisor
     await expect(page.getByTestId('detail-repo-name')).toHaveText('Qwen4-35B-A3B-GGUF');
     await page.keyboard.press('ArrowDown');
     await expect(page.getByTestId('detail-repo-name')).toHaveText('Llama-3.3-8B-Text-GGUF');
+    await expect(page.getByTestId('discover-item-Llama-3.3-8B-Text-GGUF')).toBeFocused();
     await page.keyboard.press('ArrowUp');
     await expect(page.getByTestId('detail-repo-name')).toHaveText('Qwen4-35B-A3B-GGUF');
+    await expect(page.getByTestId('discover-item-Qwen4-35B-A3B-GGUF')).toBeFocused();
     await page.getByTestId('quant-selector-btn').click();
     const quantMenu = page.getByTestId('quant-dropdown-menu');
     await expect(quantMenu.getByTestId('quant-option-UD-Q4_K_M')).toContainText(
