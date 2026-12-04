@@ -93,7 +93,7 @@ test.describe('Navigation, i18n, Theme, and Telemetry UI', () => {
   test('switches between Settings sections (Hardware & GPU and Diagnostics)', async ({ page }) => {
     await page.getByRole('tab', { name: 'Sprzęt i GPU' }).click();
     await expect(page.getByText('Konfiguracja sprzętu i GPU')).toBeVisible();
-    await expect(page.getByText('NVIDIA GeForce RTX 4090')).toBeVisible();
+    await expect(page.getByText('NVIDIA GeForce RTX 4090', { exact: true })).toBeVisible();
     await expect(page.getByText('HWiNFO64 (Shared Memory)')).toBeVisible();
 
     await page.getByRole('tab', { name: 'Diagnostyka i Logi' }).click();

@@ -1,19 +1,20 @@
 import { expect, test } from '@playwright/test';
 import { installTauriMock } from './fixtures/tauriMock';
 
-test.describe('Models Tab — llama-server Binary Manager & Multi-Slot Supervisor UI', () => {
+test.describe('Models Tab & Settings — llama-server Binary Manager & Multi-Slot Supervisor UI', () => {
   test.beforeEach(async ({ page }) => {
     await installTauriMock(page);
     await page.goto('/');
-    const sidebar = page.getByRole('complementary', { name: 'Przestrzeń robocza' });
-    await sidebar.getByRole('button', { name: 'Modele', exact: true }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Modele' })).toBeVisible();
   });
 
-  test('downloads verified binary, creates concurrent Chat + Embedding slots, streams live tok/s & logs, and stops cleanly', async ({
+  test('downloads verified binary in Settings -> Hardware & GPU, then creates & runs concurrent Chat + Embedding slots in Models tab', async ({
     page,
   }) => {
-    // 1. Check updates and install hardware-matched CUDA binary
+    // 1. Open Settings -> Hardware & GPU and install hardware-matched CUDA binary
+    await page.getByRole('tab', { name: 'Sprzęt i GPU' }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Menedżer binariów llama-server' }),
+    ).toBeVisible();
     await expect(page.getByText('Zalecany backend: NVIDIA CUDA')).toBeVisible();
     await page.getByRole('button', { name: 'Sprawdź aktualizacje' }).click();
     await expect(page.getByText('Dostępna aktualizacja: b5120')).toBeVisible();
@@ -26,6 +27,14 @@ test.describe('Models Tab — llama-server Binary Manager & Multi-Slot Superviso
     await expect(progressCard).toBeVisible();
     await expect(progressCard).toContainText('100%');
     await expect(progressCard.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
+
+    // Switch to Models tab (confirm binary manager is no longer rendered there)
+    const sidebar = page.getByRole('complementary', { name: 'Przestrzeń robocza' });
+    await sidebar.getByRole('button', { name: 'Modele', exact: true }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Modele' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Menedżer binariów llama-server' })).toHaveCount(
+      0,
+    );
 
     // 2. Create primary Chat LLM slot with custom ctx-size, flash-attn, KV-cache, coding preset & chat-template
     await page.locator('#llama-cfg-name').fill('Qwen2.5-Coder-7B');

@@ -33,6 +33,7 @@ import { CredentialVaultCard } from './components/settings/CredentialVaultCard';
 import { FolderPoliciesCard } from './components/settings/FolderPoliciesCard';
 import { HardwareSettingsCard } from './components/settings/HardwareSettingsCard';
 import { LanguageSettingsCard } from './components/settings/LanguageSettingsCard';
+import { LlamaBinaryManagerCard } from './components/settings/LlamaBinaryManagerCard';
 import { SandboxManagerCard } from './components/settings/SandboxManagerCard';
 import { SecurityAuditCard } from './components/settings/SecurityAuditCard';
 import { SidebarPreferencesCard } from './components/settings/SidebarPreferencesCard';
@@ -546,12 +547,17 @@ export function App() {
             )}
 
             {settingsSection === 'hardware' && (
-              <HardwareSettingsCard
-                settings={appSettings}
-                telemetry={telemetry}
-                disabled={!hydrated || settingsSaving}
-                onUpdate={handleUpdateHardwareSettings}
-              />
+              <div className="space-y-5">
+                <HardwareSettingsCard
+                  settings={appSettings}
+                  telemetry={telemetry}
+                  disabled={!hydrated || settingsSaving}
+                  onUpdate={handleUpdateHardwareSettings}
+                />
+                <LlamaBinaryManagerCard
+                  onBinaryMutated={() => setAuditRefreshSignal((v) => v + 1)}
+                />
+              </div>
             )}
 
             {settingsSection === 'security' && (
