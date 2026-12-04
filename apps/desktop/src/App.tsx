@@ -32,6 +32,7 @@ import { CommandGuardCard } from './components/settings/CommandGuardCard';
 import { CredentialVaultCard } from './components/settings/CredentialVaultCard';
 import { FolderPoliciesCard } from './components/settings/FolderPoliciesCard';
 import { HardwareSettingsCard } from './components/settings/HardwareSettingsCard';
+import { HuggingFaceSettingsCard } from './components/settings/HuggingFaceSettingsCard';
 import { LanguageSettingsCard } from './components/settings/LanguageSettingsCard';
 import { LlamaBinaryManagerCard } from './components/settings/LlamaBinaryManagerCard';
 import { SandboxManagerCard } from './components/settings/SandboxManagerCard';
@@ -557,6 +558,9 @@ export function App() {
                 <LlamaBinaryManagerCard
                   onBinaryMutated={() => setAuditRefreshSignal((v) => v + 1)}
                 />
+                <HuggingFaceSettingsCard
+                  onTokenMutated={() => setAuditRefreshSignal((v) => v + 1)}
+                />
               </div>
             )}
 
@@ -634,7 +638,7 @@ export function App() {
             )}
           </div>
         ) : activeTab?.id === 'models' ? (
-          <ModelsWorkspace />
+          <ModelsWorkspace telemetry={telemetry} onNavigateTab={setActiveTabId} />
         ) : (
           activeTab && <WorkspacePlaceholder tab={activeTab} />
         )}

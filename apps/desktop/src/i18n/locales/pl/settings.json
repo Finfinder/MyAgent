@@ -252,5 +252,24 @@
       "wsl2": "WSL2",
       "windows_native": "Windows AppContainer + Job Objects"
     }
+  },
+  "huggingface": {
+    "sectionTitle": "Hugging Face Hub (HF_TOKEN)",
+    "sectionDescription": "Token dostępu Hugging Face szyfrowany w Sejfie Poświadczeń (AES-256-GCM). Przyspiesza pobieranie modeli, usuwa limity API i odblokowuje prywatne oraz chronione repozytoria (gated).",
+    "statusConfigured": "Token zapisany ({{preview}})",
+    "statusVerified": "Połączono jako @{{username}}",
+    "statusNotConfigured": "Brak skonfigurowanego tokenu",
+    "statusVaultLocked": "Sejf Poświadczeń jest zablokowany — odblokuj go w zakładce Bezpieczeństwo",
+    "tokenLabel": "Token dostępu Hugging Face (hf_...)",
+    "tokenPlaceholder": "hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "tokenHint": "Token nigdy nie opuszcza szyfrowanego Sejfu w postaci jawnej i jest automatycznie maskowany w logach.",
+    "saveButton": "Zaszyfruj i zapisz token",
+    "verifyButton": "Sprawdź token",
+    "deleteButton": "Usuń token",
+    "modelsDirLabel": "Domyślny katalog modeli lokalnych",
+    "openDirButton": "Otwórz folder modeli",
+    "savedNotice": "Token Hugging Face zapisany w Sejfie.",
+    "verifiedNotice": "Token poprawnie zweryfikowany dla @{{username}}.",
+    "deletedNotice": "Token Hugging Face został usunięty."
   }
 }

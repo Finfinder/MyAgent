@@ -125,6 +125,25 @@ impl Default for LlamaInstallProgress {
     }
 }
 
+fn default_vram_budget_pct() -> u32 {
+    95
+}
+fn default_gpu_memory_mode() -> String {
+    "default".to_string()
+}
+fn default_speculative_decoding() -> String {
+    "off".to_string()
+}
+fn default_mmap_mode() -> String {
+    "auto".to_string()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_target_tab() -> String {
+    "chats".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LlamaModelConfigInput {
@@ -147,6 +166,42 @@ pub struct LlamaModelConfigInput {
     pub repeat_penalty: f64,
     pub parallel_slots: u32,
     pub port: Option<u16>,
+    #[serde(default)]
+    pub repo_id: Option<String>,
+    #[serde(default)]
+    pub quant_tag: Option<String>,
+    #[serde(default = "default_vram_budget_pct")]
+    pub vram_budget_pct: u32,
+    #[serde(default = "default_gpu_memory_mode")]
+    pub gpu_memory_mode: String,
+    #[serde(default)]
+    pub vision_enabled: bool,
+    #[serde(default)]
+    pub mmproj_path: Option<String>,
+    #[serde(default = "default_speculative_decoding")]
+    pub speculative_decoding: String,
+    #[serde(default)]
+    pub batch_size: Option<u32>,
+    #[serde(default)]
+    pub ubatch_size: Option<u32>,
+    #[serde(default)]
+    pub tensor_parallelism: bool,
+    #[serde(default)]
+    pub reasoning_budget: Option<i32>,
+    #[serde(default)]
+    pub reasoning_budget_message: Option<String>,
+    #[serde(default = "default_mmap_mode")]
+    pub mmap_mode: String,
+    #[serde(default)]
+    pub checkpoints: Option<u32>,
+    #[serde(default)]
+    pub cache_ram_mb: Option<u32>,
+    #[serde(default)]
+    pub extra_args: Option<String>,
+    #[serde(default = "default_true")]
+    pub always_load_with_settings: bool,
+    #[serde(default = "default_target_tab")]
+    pub target_tab: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -171,6 +226,24 @@ pub struct LlamaModelConfig {
     pub repeat_penalty: f64,
     pub parallel_slots: u32,
     pub port: Option<u16>,
+    pub repo_id: Option<String>,
+    pub quant_tag: Option<String>,
+    pub vram_budget_pct: u32,
+    pub gpu_memory_mode: String,
+    pub vision_enabled: bool,
+    pub mmproj_path: Option<String>,
+    pub speculative_decoding: String,
+    pub batch_size: Option<u32>,
+    pub ubatch_size: Option<u32>,
+    pub tensor_parallelism: bool,
+    pub reasoning_budget: Option<i32>,
+    pub reasoning_budget_message: Option<String>,
+    pub mmap_mode: String,
+    pub checkpoints: Option<u32>,
+    pub cache_ram_mb: Option<u32>,
+    pub extra_args: Option<String>,
+    pub always_load_with_settings: bool,
+    pub target_tab: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -820,7 +893,7 @@ impl LlamaModelConfigInput {
         }
         if !matches!(
             self.role.as_str(),
-            "chat" | "embedding" | "vision" | "custom"
+            "chat" | "embedding" | "vision" | "image_gen" | "video_gen" | "custom"
         ) {
             return Err(LlamaError::InvalidInput(format!(
                 "unsupported model role: {}",
@@ -903,6 +976,41 @@ impl LlamaModelConfigInput {
                 return Err(LlamaError::InvalidInput("port must be >= 1024".to_string()));
             }
         }
+        if !(10..=100).contains(&self.vram_budget_pct) {
+            return Err(LlamaError::InvalidInput(
+                "vram_budget_pct must be between 10 and 100".to_string(),
+            ));
+        }
+        if !matches!(
+            self.gpu_memory_mode.as_str(),
+            "default" | "balanced" | "max_vram" | "cpu_offload"
+        ) {
+            return Err(LlamaError::InvalidInput(format!(
+                "unsupported gpu_memory_mode: {}",
+                self.gpu_memory_mode
+            )));
+        }
+        if !matches!(self.speculative_decoding.as_str(), "off" | "auto") {
+            return Err(LlamaError::InvalidInput(format!(
+                "unsupported speculative_decoding: {}",
+                self.speculative_decoding
+            )));
+        }
+        if !matches!(self.mmap_mode.as_str(), "auto" | "mmap" | "mlock" | "none") {
+            return Err(LlamaError::InvalidInput(format!(
+                "unsupported mmap_mode: {}",
+                self.mmap_mode
+            )));
+        }
+        if !matches!(
+            self.target_tab.as_str(),
+            "chats" | "images" | "video" | "rag" | "models"
+        ) {
+            return Err(LlamaError::InvalidInput(format!(
+                "unsupported target_tab: {}",
+                self.target_tab
+            )));
+        }
         Ok(())
     }
 }
@@ -949,9 +1057,75 @@ pub fn build_llama_server_args(
         args.push("mean".to_string());
     }
 
+    if config.vision_enabled {
+        if let Some(ref mmproj) = config.mmproj_path {
+            if !mmproj.trim().is_empty() {
+                args.push("--mmproj".to_string());
+                args.push(mmproj.clone());
+            }
+        }
+    }
+
+    if let Some(batch) = config.batch_size {
+        args.push("--batch-size".to_string());
+        args.push(batch.to_string());
+    }
+
+    if let Some(ubatch) = config.ubatch_size {
+        args.push("--ubatch-size".to_string());
+        args.push(ubatch.to_string());
+    }
+
+    if config.tensor_parallelism {
+        args.push("--split-mode".to_string());
+        args.push("row".to_string());
+    }
+
+    if let Some(budget) = config.reasoning_budget {
+        args.push("--reasoning-budget".to_string());
+        args.push(budget.to_string());
+    }
+
+    if let Some(ref msg) = config.reasoning_budget_message {
+        if !msg.trim().is_empty() {
+            args.push("--reasoning-budget-message".to_string());
+            args.push(msg.trim().to_string());
+        }
+    }
+
+    match config.mmap_mode.as_str() {
+        "mlock" => args.push("--mlock".to_string()),
+        "none" => args.push("--no-mmap".to_string()),
+        _ => {}
+    }
+
+    if let Some(cache_ram) = config.cache_ram_mb {
+        args.push("--cache-ram".to_string());
+        args.push(cache_ram.to_string());
+    }
+
     if let Some(tpl) = template_file {
         args.push("--chat-template-file".to_string());
         args.push(tpl.display().to_string());
+    }
+
+    if let Some(ref extra) = config.extra_args {
+        // Tokenize extra arguments safely (no shell invocation; forbid overriding loopback --host/--port)
+        let mut skip_next = false;
+        for token in extra.split_whitespace() {
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
+            if matches!(token, "--host" | "-h" | "--port") {
+                skip_next = true;
+                continue;
+            }
+            if token.starts_with("--host=") || token.starts_with("--port=") {
+                continue;
+            }
+            args.push(token.to_string());
+        }
     }
 
     args
@@ -1519,7 +1693,10 @@ impl LlamaManager {
             "SELECT id, name, role, model_path, backend, ctx_size, n_gpu_layers, flash_attn,
                     kv_cache_type_k, kv_cache_type_v, prompt_caching, chat_template,
                     sampling_preset, temperature, top_p, top_k, repeat_penalty, parallel_slots,
-                    port, created_at, updated_at
+                    port, repo_id, quant_tag, vram_budget_pct, gpu_memory_mode, vision_enabled,
+                    mmproj_path, speculative_decoding, batch_size, ubatch_size, tensor_parallelism,
+                    reasoning_budget, reasoning_budget_message, mmap_mode, checkpoints, cache_ram_mb,
+                    extra_args, always_load_with_settings, target_tab, created_at, updated_at
              FROM llama_model_configs
              ORDER BY created_at ASC, rowid ASC",
         )?;
@@ -1541,6 +1718,18 @@ impl LlamaManager {
         let normalized_path = input.model_path.trim().to_string();
         let normalized_tpl = input
             .chat_template
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let normalized_extra = input
+            .extra_args
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let normalized_rb_msg = input
+            .reasoning_budget_message
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1568,9 +1757,14 @@ impl LlamaManager {
             "INSERT INTO llama_model_configs (
                 id, name, role, model_path, backend, ctx_size, n_gpu_layers, flash_attn,
                 kv_cache_type_k, kv_cache_type_v, prompt_caching, chat_template,
-                sampling_preset, temperature, top_p, top_k, repeat_penalty, parallel_slots, port
+                sampling_preset, temperature, top_p, top_k, repeat_penalty, parallel_slots, port,
+                repo_id, quant_tag, vram_budget_pct, gpu_memory_mode, vision_enabled, mmproj_path,
+                speculative_decoding, batch_size, ubatch_size, tensor_parallelism,
+                reasoning_budget, reasoning_budget_message, mmap_mode, checkpoints, cache_ram_mb,
+                extra_args, always_load_with_settings, target_tab
              ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
+                ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37
              )
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
@@ -1591,6 +1785,24 @@ impl LlamaManager {
                 repeat_penalty = excluded.repeat_penalty,
                 parallel_slots = excluded.parallel_slots,
                 port = excluded.port,
+                repo_id = excluded.repo_id,
+                quant_tag = excluded.quant_tag,
+                vram_budget_pct = excluded.vram_budget_pct,
+                gpu_memory_mode = excluded.gpu_memory_mode,
+                vision_enabled = excluded.vision_enabled,
+                mmproj_path = excluded.mmproj_path,
+                speculative_decoding = excluded.speculative_decoding,
+                batch_size = excluded.batch_size,
+                ubatch_size = excluded.ubatch_size,
+                tensor_parallelism = excluded.tensor_parallelism,
+                reasoning_budget = excluded.reasoning_budget,
+                reasoning_budget_message = excluded.reasoning_budget_message,
+                mmap_mode = excluded.mmap_mode,
+                checkpoints = excluded.checkpoints,
+                cache_ram_mb = excluded.cache_ram_mb,
+                extra_args = excluded.extra_args,
+                always_load_with_settings = excluded.always_load_with_settings,
+                target_tab = excluded.target_tab,
                 updated_at = datetime('now')",
             rusqlite::params![
                 &id,
@@ -1611,7 +1823,25 @@ impl LlamaManager {
                 i64::from(input.top_k),
                 input.repeat_penalty,
                 i64::from(input.parallel_slots),
-                input.port.map(i64::from)
+                input.port.map(i64::from),
+                &input.repo_id,
+                &input.quant_tag,
+                i64::from(input.vram_budget_pct),
+                &input.gpu_memory_mode,
+                i64::from(input.vision_enabled),
+                &input.mmproj_path,
+                &input.speculative_decoding,
+                input.batch_size.map(i64::from),
+                input.ubatch_size.map(i64::from),
+                i64::from(input.tensor_parallelism),
+                input.reasoning_budget.map(i64::from),
+                &normalized_rb_msg,
+                &input.mmap_mode,
+                input.checkpoints.map(i64::from),
+                input.cache_ram_mb.map(i64::from),
+                &normalized_extra,
+                i64::from(input.always_load_with_settings),
+                &input.target_tab,
             ],
         )?;
         db::record_audit_log(
@@ -2217,7 +2447,10 @@ fn load_model_config_by_id(
         "SELECT id, name, role, model_path, backend, ctx_size, n_gpu_layers, flash_attn,
                 kv_cache_type_k, kv_cache_type_v, prompt_caching, chat_template,
                 sampling_preset, temperature, top_p, top_k, repeat_penalty, parallel_slots,
-                port, created_at, updated_at
+                port, repo_id, quant_tag, vram_budget_pct, gpu_memory_mode, vision_enabled,
+                mmproj_path, speculative_decoding, batch_size, ubatch_size, tensor_parallelism,
+                reasoning_budget, reasoning_budget_message, mmap_mode, checkpoints, cache_ram_mb,
+                extra_args, always_load_with_settings, target_tab, created_at, updated_at
          FROM llama_model_configs
          WHERE id = ?1",
         [id],
@@ -2250,8 +2483,26 @@ fn map_model_config_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LlamaModelC
         repeat_penalty: row.get(16)?,
         parallel_slots: row.get::<_, i64>(17)? as u32,
         port: port_opt.map(|p| p as u16),
-        created_at: row.get(19)?,
-        updated_at: row.get(20)?,
+        repo_id: row.get(19)?,
+        quant_tag: row.get(20)?,
+        vram_budget_pct: row.get::<_, i64>(21)? as u32,
+        gpu_memory_mode: row.get(22)?,
+        vision_enabled: row.get::<_, i64>(23)? != 0,
+        mmproj_path: row.get(24)?,
+        speculative_decoding: row.get(25)?,
+        batch_size: row.get::<_, Option<i64>>(26)?.map(|v| v as u32),
+        ubatch_size: row.get::<_, Option<i64>>(27)?.map(|v| v as u32),
+        tensor_parallelism: row.get::<_, i64>(28)? != 0,
+        reasoning_budget: row.get::<_, Option<i64>>(29)?.map(|v| v as i32),
+        reasoning_budget_message: row.get(30)?,
+        mmap_mode: row.get(31)?,
+        checkpoints: row.get::<_, Option<i64>>(32)?.map(|v| v as u32),
+        cache_ram_mb: row.get::<_, Option<i64>>(33)?.map(|v| v as u32),
+        extra_args: row.get(34)?,
+        always_load_with_settings: row.get::<_, i64>(35)? != 0,
+        target_tab: row.get(36)?,
+        created_at: row.get(37)?,
+        updated_at: row.get(38)?,
     })
 }
 
@@ -2633,6 +2884,24 @@ mod tests {
                     repeat_penalty: 1.05,
                     parallel_slots: 2,
                     port: Some(18081),
+                    repo_id: Some("unsloth/Qwen2.5-Coder-7B-GGUF".to_string()),
+                    quant_tag: Some("Q4_K_M".to_string()),
+                    vram_budget_pct: 95,
+                    gpu_memory_mode: "default".to_string(),
+                    vision_enabled: false,
+                    mmproj_path: None,
+                    speculative_decoding: "off".to_string(),
+                    batch_size: Some(2048),
+                    ubatch_size: Some(512),
+                    tensor_parallelism: false,
+                    reasoning_budget: None,
+                    reasoning_budget_message: None,
+                    mmap_mode: "auto".to_string(),
+                    checkpoints: None,
+                    cache_ram_mb: None,
+                    extra_args: Some("--rope-scaling yarn --host 0.0.0.0".to_string()),
+                    always_load_with_settings: true,
+                    target_tab: "chats".to_string(),
                 },
             )
             .unwrap();
@@ -2710,6 +2979,24 @@ llamacpp:requests_processing 1
                         repeat_penalty: 1.1,
                         parallel_slots: 1,
                         port: None,
+                        repo_id: None,
+                        quant_tag: None,
+                        vram_budget_pct: 95,
+                        gpu_memory_mode: "default".to_string(),
+                        vision_enabled: false,
+                        mmproj_path: None,
+                        speculative_decoding: "off".to_string(),
+                        batch_size: None,
+                        ubatch_size: None,
+                        tensor_parallelism: false,
+                        reasoning_budget: None,
+                        reasoning_budget_message: None,
+                        mmap_mode: "auto".to_string(),
+                        checkpoints: None,
+                        cache_ram_mb: None,
+                        extra_args: None,
+                        always_load_with_settings: true,
+                        target_tab: "chats".to_string(),
                     },
                 )
                 .unwrap();
@@ -2736,6 +3023,24 @@ llamacpp:requests_processing 1
                         repeat_penalty: 1.0,
                         parallel_slots: 2,
                         port: None,
+                        repo_id: None,
+                        quant_tag: None,
+                        vram_budget_pct: 95,
+                        gpu_memory_mode: "default".to_string(),
+                        vision_enabled: false,
+                        mmproj_path: None,
+                        speculative_decoding: "off".to_string(),
+                        batch_size: None,
+                        ubatch_size: None,
+                        tensor_parallelism: false,
+                        reasoning_budget: None,
+                        reasoning_budget_message: None,
+                        mmap_mode: "auto".to_string(),
+                        checkpoints: None,
+                        cache_ram_mb: None,
+                        extra_args: None,
+                        always_load_with_settings: true,
+                        target_tab: "rag".to_string(),
                     },
                 )
                 .unwrap();

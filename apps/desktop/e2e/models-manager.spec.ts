@@ -1,85 +1,142 @@
 import { expect, test } from '@playwright/test';
 import { installTauriMock } from './fixtures/tauriMock';
 
-test.describe('Models Tab & Settings — llama-server Binary Manager & Multi-Slot Supervisor UI', () => {
+test.describe('Models Hub, HF Downloader, Run Settings & llama-server Supervisor UI', () => {
   test.beforeEach(async ({ page }) => {
     await installTauriMock(page);
     await page.goto('/');
   });
 
-  test('downloads verified binary in Settings -> Hardware & GPU, then creates & runs concurrent Chat + Embedding slots in Models tab', async ({
+  test('configures HF token & llama-server binary in Settings, filters & downloads HF GGUF models, configures Run Settings, and auto-navigates on Load model', async ({
     page,
   }) => {
-    // 1. Open Settings -> Hardware & GPU and install hardware-matched CUDA binary
+    // 1. Settings -> Hardware & GPU: install CUDA binary + save & verify HF token
     await page.getByRole('tab', { name: 'Sprzęt i GPU' }).click();
     await expect(
       page.getByRole('heading', { name: 'Menedżer binariów llama-server' }),
     ).toBeVisible();
-    await expect(page.getByText('Zalecany backend: NVIDIA CUDA')).toBeVisible();
     await page.getByRole('button', { name: 'Sprawdź aktualizacje' }).click();
     await expect(page.getByText('Dostępna aktualizacja: b5120')).toBeVisible();
-
     await page.getByRole('button', { name: 'Pobierz i zweryfikuj' }).click();
     await expect(page.getByTestId('llama-binary-installed-badge')).toContainText(
       'Zainstalowano b5120 (SHA-256 OK)',
     );
-    const progressCard = page.getByTestId('llama-install-progress');
-    await expect(progressCard).toBeVisible();
-    await expect(progressCard).toContainText('100%');
-    await expect(progressCard.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
 
-    // Switch to Models tab (confirm binary manager is no longer rendered there)
+    const hfCard = page.getByTestId('hf-settings-card');
+    await expect(hfCard).toBeVisible();
+    await hfCard.getByTestId('hf-token-input').fill('hf_e2e_secret_token_987654');
+    await hfCard.getByTestId('hf-token-save-btn').click();
+    await expect(hfCard).toContainText('Token zapisany (hf_e2••••••••)');
+    await hfCard.getByTestId('hf-token-verify-btn').click();
+    await expect(hfCard).toContainText('Połączono jako @rafal_dev');
+
+    // 2. Switch to Models tab — Always Split View Hub with Discover & On Device
     const sidebar = page.getByRole('complementary', { name: 'Przestrzeń robocza' });
     await sidebar.getByRole('button', { name: 'Modele', exact: true }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Modele' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Menedżer binariów llama-server' })).toHaveCount(
-      0,
-    );
+    await expect(page.getByTestId('model-hub-panel')).toBeVisible();
+    await expect(page.getByTestId('discover-item-Qwen4-35B-A3B-GGUF')).toBeVisible();
 
-    // 2. Create primary Chat LLM slot with custom ctx-size, flash-attn, KV-cache, coding preset & chat-template
-    await page.locator('#llama-cfg-name').fill('Qwen2.5-Coder-7B');
-    await page.locator('#llama-cfg-role').selectOption('chat');
-    await page.locator('#llama-cfg-path').fill('C:\\Models\\qwen2.5-coder-7b-q4_k_m.gguf');
-    await page.locator('#llama-cfg-ctx').fill('16384');
-    await page.locator('#llama-cfg-fa').selectOption('on');
-    await page.locator('#llama-cfg-kv-v').selectOption('q4_0');
-    await page.locator('#llama-cfg-preset').selectOption('coding');
-    await expect(page.locator('#llama-cfg-temp')).toHaveValue('0.15');
+    // Verify transport selector (Auto / HTTP / Xet) works
+    await page.getByTestId('transport-xet').click();
+    await expect(page.getByTestId('transport-xet')).toHaveAttribute('aria-pressed', 'true');
+
+    // 3. Dynamic Format dropdown: MUST show GGUF and MUST NOT show MLX on Windows/CUDA
+    await page.getByTestId('hub-format-btn').click();
+    const formatMenu = page.getByTestId('hub-format-menu');
+    await expect(formatMenu.getByTestId('format-option-all')).toBeVisible();
+    await expect(formatMenu.getByTestId('format-option-recommended')).toBeVisible();
+    await expect(formatMenu.getByTestId('format-option-gguf')).toBeVisible();
+    await expect(formatMenu.getByTestId('format-option-mlx')).toHaveCount(0);
+    await page.getByTestId('hub-format-btn').click();
+
+    // 4. Filters popover: Capabilities + Parameters + Context, NO Uploader & NO Datasets only
+    await page.getByTestId('hub-filters-btn').click();
+    const filtersPopover = page.getByTestId('model-filters-popover');
+    await expect(filtersPopover).toBeVisible();
+    await expect(filtersPopover).not.toContainText('Uploader');
+    await expect(filtersPopover).not.toContainText('Datasets only');
+    await filtersPopover.getByTestId('filter-cap-image_gen').click();
+    await expect(page.getByTestId('discover-item-MiniMax-H3-Image-GGUF')).toBeVisible();
+    await expect(page.getByTestId('discover-item-Qwen4-35B-A3B-GGUF')).toHaveCount(0);
+    await filtersPopover.getByTestId('filters-reset-btn').click();
+    await expect(page.getByTestId('discover-item-Qwen4-35B-A3B-GGUF')).toBeVisible();
+    await page.getByTestId('hub-filters-btn').click();
+
+    // 5. Inspect quantizations & VRAM fit, then Download Qwen4-35B-A3B-GGUF (UD-Q4_K_M)
+    await page.getByTestId('discover-item-Qwen4-35B-A3B-GGUF').click();
+    await expect(page.getByTestId('detail-repo-name')).toHaveText('Qwen4-35B-A3B-GGUF');
+    await page.getByTestId('quant-selector-btn').click();
+    const quantMenu = page.getByTestId('quant-dropdown-menu');
+    await expect(quantMenu.getByTestId('quant-option-UD-Q4_K_M')).toContainText(
+      'Zmieści się w VRAM',
+    );
+    await expect(quantMenu.getByTestId('quant-option-Q8_0')).toContainText(
+      'Częściowy offload GPU+RAM',
+    );
+    await quantMenu.getByTestId('quant-option-UD-Q4_K_M').click();
+
+    await page.getByTestId('detail-download-btn').click();
+    await expect(page.getByTestId('hf-download-progress')).toContainText('100.0%');
+    await expect(page.getByTestId('detail-run-btn')).toBeVisible();
+
+    // Also download Text-to-Image model to verify routing to Images tab later
+    await page.getByTestId('discover-item-MiniMax-H3-Image-GGUF').click();
+    await page.getByTestId('detail-download-btn').click();
+    await expect(page.getByTestId('detail-run-btn')).toBeVisible();
+
+    // 6. Switch to On Device tab: Pin/Unpin, Reveal in Explorer menu
+    await page.getByTestId('hub-tab-on-device').click();
+    await expect(page.getByTestId('on-device-item-Qwen4-35B-A3B-GGUF')).toBeVisible();
+    await page.getByTestId('local-row-menu-Qwen4-35B-A3B-GGUF').click();
+    const rowMenu = page.getByTestId('local-row-dropdown-Qwen4-35B-A3B-GGUF');
+    await expect(rowMenu).toContainText('Pokaż w Eksploratorze');
+    await expect(rowMenu).toContainText('Usuń');
+    await rowMenu.getByRole('button', { name: 'Przypnij' }).click();
+    await expect(page.getByText('PRZYPIĘTE')).toBeVisible();
+
+    // 7. Click Run on Qwen4 -> Run Settings Modal (Basic + Advanced + Live VRAM) -> Load model -> Auto-navigates to Chats!
     await page
-      .locator('#llama-cfg-template')
-      .fill('{% for m in messages %}{{ m.content }}{% endfor %}');
-    await page.getByRole('button', { name: 'Zapisz konfigurację slotu' }).click();
+      .getByTestId('on-device-item-Qwen4-35B-A3B-GGUF')
+      .getByRole('button', { name: /Qwen4-35B-A3B-GGUF/ })
+      .click();
+    await page.getByTestId('detail-run-btn').click();
 
-    // 3. Create second concurrent Embedding slot (BGE-M3)
-    await page.locator('#llama-cfg-name').fill('BGE-M3 Embedding');
-    await page.locator('#llama-cfg-role').selectOption('embedding');
-    await page.locator('#llama-cfg-path').fill('C:\\Models\\bge-m3-f16.gguf');
-    await page.locator('#llama-cfg-ctx').fill('4096');
-    await page.getByRole('button', { name: 'Zapisz konfigurację slotu' }).click();
+    const modal = page.getByTestId('run-settings-modal');
+    await expect(modal).toBeVisible();
+    await expect(modal.getByTestId('est-gpu-memory')).toContainText('GiB');
+    await expect(modal.getByTestId('run-target-tab-select')).toHaveValue('chats');
 
-    const chatSlot = page.getByTestId('llama-slot-slot-1');
-    const embedSlot = page.getByTestId('llama-slot-slot-2');
-    await expect(chatSlot).toContainText('Qwen2.5-Coder-7B');
-    await expect(embedSlot).toContainText('BGE-M3 Embedding');
+    // Toggle Advanced settings and verify MEMORY / SPEED / OUTPUT / SERVER sections appear
+    await expect(modal.getByTestId('run-advanced-sections')).toHaveCount(0);
+    await modal.getByTestId('run-advanced-toggle').click();
+    const adv = modal.getByTestId('run-advanced-sections');
+    await expect(adv).toBeVisible();
+    await expect(adv).toContainText('PAMIĘĆ');
+    await expect(adv).toContainText('SZYBKOŚĆ');
+    await expect(adv).toContainText('WYJŚCIE');
+    await expect(adv).toContainText('SERWER');
 
-    // 4. Start BOTH concurrent slots and inspect live tok/s, KV-cache, VRAM, and server logs
-    await chatSlot.getByRole('button', { name: 'Uruchom' }).click();
-    await embedSlot.getByRole('button', { name: 'Uruchom' }).click();
+    // Load model -> launches llama-server slot and auto-switches to Chats tab!
+    await modal.getByTestId('run-load-model-btn').click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Chaty' })).toBeVisible();
 
-    await expect(chatSlot).toContainText('Działa');
-    await expect(embedSlot).toContainText('Działa');
-    await expect(chatSlot).toContainText('Generowanie: 58.4 tok/s');
-    await expect(chatSlot).toContainText('KV-Cache: 25.0%');
-    await expect(chatSlot).toContainText('VRAM: 6144 / 24576 MB');
+    // 8. Return to Models -> verify active running slot below Model Hub, then load Image model -> auto-switches to Images tab!
+    await sidebar.getByRole('button', { name: 'Modele', exact: true }).click();
+    const slotsPanel = page.getByTestId('llama-slots-panel');
+    await expect(slotsPanel).toContainText('Qwen4-35B-A3B-GGUF');
+    await expect(slotsPanel).toContainText('Działa');
+    await expect(slotsPanel).toContainText('Generowanie: 58.4 tok/s');
 
-    await chatSlot.getByRole('button', { name: /Logi serwera/ }).click();
-    await expect(page.getByTestId('llama-slot-logs-slot-1')).toContainText(
-      'loaded Qwen2.5-Coder-7B (chat)',
-    );
-
-    // 5. Stop all concurrent slots cleanly
-    await page.getByRole('button', { name: 'Zatrzymaj wszystkie' }).click();
-    await expect(chatSlot).toContainText('Zatrzymany');
-    await expect(embedSlot).toContainText('Zatrzymany');
+    await page.getByTestId('hub-tab-on-device').click();
+    await page
+      .getByTestId('on-device-item-MiniMax-H3-Image-GGUF')
+      .getByRole('button', { name: /MiniMax-H3-Image-GGUF/ })
+      .click();
+    await page.getByTestId('detail-run-btn').click();
+    const imageModal = page.getByTestId('run-settings-modal');
+    await expect(imageModal.getByTestId('run-target-tab-select')).toHaveValue('images');
+    await imageModal.getByTestId('run-load-model-btn').click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Obrazy' })).toBeVisible();
   });
 });

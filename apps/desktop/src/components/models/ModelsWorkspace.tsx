@@ -1,696 +1,1329 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Pencil, Play, RefreshCw, Save, Server, Square, Terminal, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowDownUp,
+  BadgeCheck,
+  Box,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  Heart,
+  MoreVertical,
+  Pin,
+  PinOff,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Server,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
+  HfDownloadProgressSchema,
+  HfDownloadSettingsSchema,
+  HfModelDetailSchema,
+  HfModelSummarySchema,
+  HfSupportedFormatsSchema,
   LlamaModelConfigSchema,
   LlamaSlotStatusSchema,
-  type LlamaBackendSelection,
-  type LlamaFlashAttnMode,
-  type LlamaKvCacheType,
+  LocalModelRecordSchema,
+  type HardwareTelemetry,
+  type HfDownloadProgress,
+  type HfDownloadSettings,
+  type HfDownloadTransport,
+  type HfFormatFilter,
+  type HfModelDetail,
+  type HfModelSummary,
+  type HfQuantizationOption,
+  type HfSortOption,
+  type HfSupportedFormats,
   type LlamaModelConfig,
   type LlamaModelConfigInput,
-  type LlamaModelRole,
-  type LlamaSamplingPreset,
   type LlamaSlotStatus,
+  type LocalModelRecord,
 } from '@myagent/shared';
+import { ModelDetailPane } from './ModelDetailPane';
+import {
+  CONTEXT_STOPS,
+  DEFAULT_MODEL_FILTERS,
+  ModelFiltersPopover,
+  PARAM_STOPS,
+  type ModelFilterState,
+} from './ModelFiltersPopover';
+import { ModelRunSettingsModal, type RunSettingsTarget } from './ModelRunSettingsModal';
+import {
+  formatBytes,
+  formatCompactCount,
+  formatRelativeTime,
+  getAuthorAccent,
+  inferRoleFromCapabilities,
+  inferTargetTabFromCapabilities,
+} from './modelUiHelpers';
 
-const BACKEND_SELECTIONS: readonly LlamaBackendSelection[] = [
-  'auto',
-  'cuda',
-  'vulkan',
-  'rocm',
-  'metal',
-  'cpu',
+const SORT_OPTIONS: readonly HfSortOption[] = [
+  'latest',
+  'newest',
+  'trending',
+  'downloads',
+  'updated',
+  'likes',
 ];
-const ROLES: readonly LlamaModelRole[] = ['chat', 'embedding', 'vision', 'custom'];
-const FLASH_ATTN_MODES: readonly LlamaFlashAttnMode[] = ['auto', 'on', 'off'];
-const KV_TYPES: readonly LlamaKvCacheType[] = ['f16', 'q8_0', 'q4_0'];
-const PRESETS: readonly LlamaSamplingPreset[] = [
-  'balanced',
-  'precise',
-  'creative',
-  'coding',
-  'custom',
-];
 
-const PRESET_VALUES: Record<
-  Exclude<LlamaSamplingPreset, 'custom'>,
-  { temperature: number; topP: number; topK: number; repeatPenalty: number }
-> = {
-  balanced: { temperature: 0.7, topP: 0.9, topK: 40, repeatPenalty: 1.1 },
-  precise: { temperature: 0.2, topP: 0.85, topK: 20, repeatPenalty: 1.05 },
-  creative: { temperature: 1.0, topP: 0.95, topK: 80, repeatPenalty: 1.15 },
-  coding: { temperature: 0.15, topP: 0.9, topK: 40, repeatPenalty: 1.05 },
-};
+const TRANSPORT_OPTIONS: readonly HfDownloadTransport[] = ['auto', 'http', 'xet'];
 
-function createDefaultForm(): LlamaModelConfigInput {
-  return {
-    id: null,
-    name: '',
-    role: 'chat',
-    modelPath: '',
-    backend: 'auto',
-    ctxSize: 8192,
-    nGpuLayers: 999,
-    flashAttn: 'auto',
-    kvCacheTypeK: 'q8_0',
-    kvCacheTypeV: 'q8_0',
-    promptCaching: true,
-    chatTemplate: null,
-    samplingPreset: 'balanced',
-    temperature: 0.7,
-    topP: 0.9,
-    topK: 40,
-    repeatPenalty: 1.1,
-    parallelSlots: 1,
-    port: null,
-  };
+interface ModelsWorkspaceProps {
+  telemetry?: HardwareTelemetry | null;
+  onNavigateTab?: (tabId: string) => void;
 }
 
 function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-function slotStateBadgeClass(state: LlamaSlotStatus['state']): string {
-  switch (state) {
-    case 'running':
-      return 'border-emerald-400/60 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300';
-    case 'starting':
-      return 'border-amber-400/60 bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300';
-    case 'error':
-      return 'border-red-400/60 bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300';
-    case 'stopped':
-      return 'border-zinc-300 bg-zinc-100 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400';
-  }
+function buildLocalDetailFallback(local: LocalModelRecord): HfModelDetail {
+  return {
+    summary: {
+      id: local.repoId,
+      repoName: local.repoName,
+      author: local.author,
+      verifiedAuthor: local.verifiedAuthor,
+      pipelineTag: local.pipelineTag,
+      capabilities: local.capabilities,
+      formats: [local.format],
+      baseModel: local.baseModel,
+      likes: 0,
+      downloads: 0,
+      lastModified: local.updatedAt,
+      createdAt: local.createdAt,
+      paramsBillions: local.paramsBillions,
+      contextLength: local.contextLength,
+      license: local.license,
+      isGated: false,
+      isPrivate: false,
+      onDevice: true,
+      isPinned: local.isPinned,
+      localSizeBytes: local.sizeBytes,
+    },
+    quantizations: [
+      {
+        id: local.quantTag,
+        filename: local.localPath.split(/[\\/]/).pop() ?? local.localPath,
+        quantTag: local.quantTag,
+        format: local.format,
+        sizeBytes: local.sizeBytes,
+        partFilenames: local.partPaths.length > 0 ? local.partPaths : [local.localPath],
+        partCount: Math.max(1, local.partPaths.length),
+        sha256: local.sha256,
+        vramEstimateGb: Number(((local.sizeBytes / 1024 ** 3) * 1.15).toFixed(2)),
+        ramEstimateGb: Number(((local.sizeBytes / 1024 ** 3) * 1.25).toFixed(2)),
+        fitStatus: 'fits_vram',
+        onDevice: true,
+        localPath: local.localPath,
+        mmprojFilename: local.mmprojPath,
+      },
+    ],
+    readmeMarkdown: '',
+    defaultQuantId: local.quantTag,
+  };
 }
 
-export function ModelsWorkspace() {
+export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspaceProps) {
   const { t } = useTranslation(['models', 'nav']);
+  void telemetry;
+
+  // Hub navigation & controls (Always Split View — no layout switcher!)
+  const [hubTab, setHubTab] = useState<'discover' | 'on_device'>('discover');
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [filters, setFilters] = useState<ModelFilterState>(DEFAULT_MODEL_FILTERS);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [formatFilter, setFormatFilter] = useState<HfFormatFilter>('recommended');
+  const [formatMenuOpen, setFormatMenuOpen] = useState(false);
+  const [sortOption, setSortOption] = useState<HfSortOption>('latest');
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+
+  // Platform-supported formats & download settings (Auto / HTTP / Xet + folder)
+  const [supportedFormats, setSupportedFormats] = useState<HfSupportedFormats>({
+    os: 'windows',
+    arch: 'x86_64',
+    recommendedBackend: 'cuda',
+    formats: ['gguf'],
+  });
+  const [downloadSettings, setDownloadSettings] = useState<HfDownloadSettings>({
+    transport: 'auto',
+    modelsDir: '',
+  });
+
+  // Hub data
+  const [discoverModels, setDiscoverModels] = useState<HfModelSummary[]>([]);
+  const [localModels, setLocalModels] = useState<LocalModelRecord[]>([]);
+  const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null);
+  const [selectedLocalId, setSelectedLocalId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<HfModelDetail | null>(null);
+  const [selectedQuantId, setSelectedQuantId] = useState<string | null>(null);
+  const [discoverLoading, setDiscoverLoading] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<HfDownloadProgress | null>(null);
+
+  // On-device local import & context menu
+  const [importOpen, setImportOpen] = useState(false);
+  const [importPath, setImportPath] = useState('');
+  const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null);
+
+  // Run Settings Modal
+  const [runTarget, setRunTarget] = useState<RunSettingsTarget | null>(null);
+
+  // Active llama-server slots & configs (bottom panel)
   const [configs, setConfigs] = useState<LlamaModelConfig[]>([]);
   const [slots, setSlots] = useState<LlamaSlotStatus[]>([]);
-  const [expandedLogSlotId, setExpandedLogSlotId] = useState<string | null>(null);
+  const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const [form, setForm] = useState<LlamaModelConfigInput>(createDefaultForm);
-  const [busy, setBusy] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const filtersRef = useRef<HTMLDivElement | null>(null);
+  const formatRef = useRef<HTMLDivElement | null>(null);
+  const sortRef = useRef<HTMLDivElement | null>(null);
 
-  const refreshAll = useCallback(async () => {
-    if (!isTauriRuntime()) {
-      return;
-    }
+  // Debounce search text
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebouncedSearch(searchInput.trim()), 260);
+    return () => window.clearTimeout(id);
+  }, [searchInput]);
+
+  // Close popovers on outside click
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (filtersRef.current && !filtersRef.current.contains(target)) setFiltersOpen(false);
+      if (formatRef.current && !formatRef.current.contains(target)) setFormatMenuOpen(false);
+      if (sortRef.current && !sortRef.current.contains(target)) setSortMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, []);
+
+  const refreshSlotsAndConfigs = useCallback(async () => {
+    if (!isTauriRuntime()) return;
     try {
-      const [rawConfigs, rawSlots] = await Promise.all([
+      const [rawConfigs, rawSlots, rawLocals] = await Promise.all([
         invoke<LlamaModelConfig[]>('list_llama_model_configs'),
         invoke<LlamaSlotStatus[]>('list_llama_slots'),
+        invoke<LocalModelRecord[]>('list_local_models'),
       ]);
       setConfigs(rawConfigs.map((c) => LlamaModelConfigSchema.parse(c)));
       setSlots(rawSlots.map((s) => LlamaSlotStatusSchema.parse(s)));
+      setLocalModels(rawLocals.map((m) => LocalModelRecordSchema.parse(m)));
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error ? err.message : String(err));
     }
   }, []);
 
+  // Initial load: supported formats, download settings, local models, slots
   useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
+    if (!isTauriRuntime()) return;
+    let active = true;
+    const init = async () => {
+      try {
+        const [rawFormats, rawDlSettings, rawProgress] = await Promise.all([
+          invoke<HfSupportedFormats>('get_hf_supported_formats'),
+          invoke<HfDownloadSettings>('get_hf_download_settings'),
+          invoke<HfDownloadProgress>('get_hf_download_progress'),
+        ]);
+        if (!active) return;
+        setSupportedFormats(HfSupportedFormatsSchema.parse(rawFormats));
+        setDownloadSettings(HfDownloadSettingsSchema.parse(rawDlSettings));
+        setDownloadProgress(HfDownloadProgressSchema.parse(rawProgress));
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : String(err));
+      }
+      await refreshSlotsAndConfigs();
+    };
+    void init();
+    return () => {
+      active = false;
+    };
+  }, [refreshSlotsAndConfigs]);
 
-  // Poll running slot telemetry (tok/s, KV-cache, VRAM, logs) every 2.5s while any slot is active
-  const hasRunningSlot = slots.some((s) => s.state === 'running' || s.state === 'starting');
+  // Search Hugging Face models whenever filters/sort/format/search change
+  const fetchDiscoverModels = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    setDiscoverLoading(true);
+    setError(null);
+    try {
+      const minParamsB = filters.minParamIdx > 0 ? PARAM_STOPS[filters.minParamIdx] : null;
+      const maxParamsB =
+        filters.maxParamIdx < PARAM_STOPS.length - 1 ? PARAM_STOPS[filters.maxParamIdx] : null;
+      const minContextK = filters.minContextIdx > 0 ? CONTEXT_STOPS[filters.minContextIdx] : null;
+      const maxContextK =
+        filters.maxContextIdx < CONTEXT_STOPS.length - 1
+          ? CONTEXT_STOPS[filters.maxContextIdx]
+          : null;
+
+      const raw = await invoke<HfModelSummary[]>('search_hf_models', {
+        query: {
+          search: debouncedSearch,
+          capabilities: filters.capabilities,
+          minParamsB,
+          maxParamsB,
+          minContextK,
+          maxContextK,
+          format: formatFilter,
+          sort: sortOption,
+          limit: 36,
+        },
+      });
+      const parsed = raw.map((item) => HfModelSummarySchema.parse(item));
+      setDiscoverModels(parsed);
+      setSelectedRepoId((current) => {
+        if (current && parsed.some((m) => m.id === current)) {
+          return current;
+        }
+        return parsed[0]?.id ?? null;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDiscoverLoading(false);
+    }
+  }, [debouncedSearch, filters, formatFilter, sortOption]);
+
   useEffect(() => {
-    if (!isTauriRuntime() || !hasRunningSlot) {
+    if (hubTab === 'discover') {
+      void fetchDiscoverModels();
+    }
+  }, [hubTab, fetchDiscoverModels]);
+
+  // Load detail pane for selected Discover model or On Device model
+  const loadModelDetail = useCallback(
+    async (repoId: string, fallbackLocal?: LocalModelRecord | null) => {
+      if (!isTauriRuntime()) return;
+      if (repoId.startsWith('local/') && fallbackLocal) {
+        const localDet = buildLocalDetailFallback(fallbackLocal);
+        setDetail(localDet);
+        setSelectedQuantId(localDet.defaultQuantId);
+        return;
+      }
+      setDetailLoading(true);
+      try {
+        const raw = await invoke<HfModelDetail>('get_hf_model_detail', { repoId });
+        const parsed = HfModelDetailSchema.parse(raw);
+        setDetail(parsed);
+        setSelectedQuantId(parsed.defaultQuantId ?? parsed.quantizations[0]?.id ?? null);
+      } catch (err) {
+        if (fallbackLocal) {
+          const localDet = buildLocalDetailFallback(fallbackLocal);
+          setDetail(localDet);
+          setSelectedQuantId(localDet.defaultQuantId);
+        } else {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (hubTab === 'discover' && selectedRepoId) {
+      const localMatch = localModels.find((m) => m.repoId === selectedRepoId) ?? null;
+      void loadModelDetail(selectedRepoId, localMatch);
+    }
+  }, [hubTab, selectedRepoId, loadModelDetail]);
+
+  useEffect(() => {
+    if (hubTab === 'on_device') {
+      const activeLocal =
+        localModels.find((m) => m.id === selectedLocalId) ?? localModels[0] ?? null;
+      if (activeLocal) {
+        if (activeLocal.id !== selectedLocalId) {
+          setSelectedLocalId(activeLocal.id);
+        }
+        void loadModelDetail(activeLocal.repoId, activeLocal);
+      } else {
+        setDetail(null);
+      }
+    }
+  }, [hubTab, selectedLocalId, localModels, loadModelDetail]);
+
+  // Poll live download progress while active
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    if (!downloadProgress || !['downloading', 'verifying'].includes(downloadProgress.status)) {
       return;
     }
     let active = true;
-    const id = window.setInterval(async () => {
+    const poll = window.setInterval(async () => {
       try {
-        const rawSlots = await invoke<LlamaSlotStatus[]>('list_llama_slots');
+        const next = HfDownloadProgressSchema.parse(
+          await invoke<HfDownloadProgress>('get_hf_download_progress'),
+        );
         if (!active) return;
-        setSlots(rawSlots.map((s) => LlamaSlotStatusSchema.parse(s)));
+        setDownloadProgress(next);
+        if (next.status === 'completed') {
+          await refreshSlotsAndConfigs();
+          if (next.repoId) {
+            await loadModelDetail(next.repoId);
+          }
+        }
       } catch {
-        // Keep last telemetry snapshot on transient polling error
+        // Non-fatal
       }
-    }, 2500);
+    }, 400);
     return () => {
       active = false;
-      window.clearInterval(id);
+      window.clearInterval(poll);
     };
-  }, [hasRunningSlot]);
+  }, [downloadProgress?.status, refreshSlotsAndConfigs, loadModelDetail]);
 
-  const handleSaveConfig = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!isTauriRuntime() || !form.name.trim() || !form.modelPath.trim()) {
-      return;
+  // Poll running llama-server slots every 3s
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    if (!slots.some((s) => s.state === 'running' || s.state === 'starting')) return;
+    const id = window.setInterval(() => {
+      void refreshSlotsAndConfigs();
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [slots, refreshSlotsAndConfigs]);
+
+  // Available format dropdown entries (strictly filtered by backend OS/arch capabilities!)
+  const formatDropdownItems = useMemo(() => {
+    const items: { id: HfFormatFilter; dotClass?: string }[] = [
+      { id: 'all' },
+      { id: 'recommended' },
+    ];
+    if (supportedFormats.formats.includes('gguf')) {
+      items.push({ id: 'gguf', dotClass: 'bg-sky-400' });
     }
-    setBusy(true);
-    setErrorMessage(null);
+    if (supportedFormats.formats.includes('mlx')) {
+      items.push({ id: 'mlx', dotClass: 'bg-amber-400' });
+    }
+    return items;
+  }, [supportedFormats]);
+
+  const activeFilterCount =
+    filters.capabilities.length +
+    (filters.minParamIdx > 0 || filters.maxParamIdx < PARAM_STOPS.length - 1 ? 1 : 0) +
+    (filters.minContextIdx > 0 || filters.maxContextIdx < CONTEXT_STOPS.length - 1 ? 1 : 0);
+
+  // Filtered On-Device list (also respects search box)
+  const filteredLocalModels = useMemo(() => {
+    const q = debouncedSearch.toLowerCase();
+    return localModels.filter((m) => {
+      if (
+        q &&
+        !m.repoName.toLowerCase().includes(q) &&
+        !m.author.toLowerCase().includes(q) &&
+        !m.quantTag.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      if (
+        filters.capabilities.length > 0 &&
+        !m.capabilities.some((c) => filters.capabilities.includes(c))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [localModels, debouncedSearch, filters.capabilities]);
+
+  const pinnedLocals = filteredLocalModels.filter((m) => m.isPinned);
+  const unpinnedLocals = filteredLocalModels.filter((m) => !m.isPinned);
+
+  // Handlers
+  const handleChangeTransport = async (transport: HfDownloadTransport) => {
+    if (!isTauriRuntime()) return;
     try {
-      await invoke<LlamaModelConfig>('upsert_llama_model_config', {
-        input: {
-          ...form,
-          name: form.name.trim(),
-          modelPath: form.modelPath.trim(),
-          chatTemplate: form.chatTemplate?.trim() ? form.chatTemplate : null,
-        },
-      });
-      setForm(createDefaultForm());
-      await refreshAll();
+      const next = HfDownloadSettingsSchema.parse(
+        await invoke<HfDownloadSettings>('set_hf_download_settings', {
+          settings: { ...downloadSettings, transport },
+        }),
+      );
+      setDownloadSettings(next);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
+      setError(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleEditConfig = (configId: string) => {
-    const found = configs.find((c) => c.id === configId);
-    if (!found) return;
-    setForm({
-      id: found.id,
-      name: found.name,
-      role: found.role,
-      modelPath: found.modelPath,
-      backend: found.backend,
-      ctxSize: found.ctxSize,
-      nGpuLayers: found.nGpuLayers,
-      flashAttn: found.flashAttn,
-      kvCacheTypeK: found.kvCacheTypeK,
-      kvCacheTypeV: found.kvCacheTypeV,
-      promptCaching: found.promptCaching,
-      chatTemplate: found.chatTemplate,
-      samplingPreset: found.samplingPreset,
-      temperature: found.temperature,
-      topP: found.topP,
-      topK: found.topK,
-      repeatPenalty: found.repeatPenalty,
-      parallelSlots: found.parallelSlots,
-      port: found.port,
+  const handleOpenModelsFolder = async () => {
+    if (!isTauriRuntime()) return;
+    setError(null);
+    try {
+      await invoke<string>('open_models_directory');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleStartDownload = async (repoId: string, quantId: string) => {
+    if (!isTauriRuntime()) return;
+    setError(null);
+    try {
+      const prog = HfDownloadProgressSchema.parse(
+        await invoke<HfDownloadProgress>('start_hf_download', { repoId, quantId }),
+      );
+      setDownloadProgress(prog);
+      if (prog.status === 'completed') {
+        await refreshSlotsAndConfigs();
+        await loadModelDetail(repoId);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handlePauseDownload = async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const prog = HfDownloadProgressSchema.parse(
+        await invoke<HfDownloadProgress>('pause_hf_download'),
+      );
+      setDownloadProgress(prog);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCancelDownload = async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const prog = HfDownloadProgressSchema.parse(
+        await invoke<HfDownloadProgress>('cancel_hf_download'),
+      );
+      setDownloadProgress(prog);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleTogglePin = async (localId: string, pinned: boolean) => {
+    if (!isTauriRuntime()) return;
+    setError(null);
+    try {
+      await invoke<LocalModelRecord>('toggle_pin_local_model', { id: localId, pinned });
+      await refreshSlotsAndConfigs();
+      if (detail) {
+        setDetail({ ...detail, summary: { ...detail.summary, isPinned: pinned } });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRevealInExplorer = async (path: string) => {
+    if (!isTauriRuntime()) return;
+    setError(null);
+    try {
+      await invoke('reveal_model_in_explorer', { path });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDeleteLocal = async (localId: string) => {
+    if (!isTauriRuntime()) return;
+    setError(null);
+    try {
+      await invoke('delete_local_model', { id: localId, deleteFiles: true });
+      await refreshSlotsAndConfigs();
+      if (hubTab === 'discover' && selectedRepoId) {
+        await loadModelDetail(selectedRepoId);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleImportLocalGguf = async () => {
+    const trimmed = importPath.trim();
+    if (!trimmed || !isTauriRuntime()) return;
+    setError(null);
+    setBusyAction('import');
+    try {
+      const rec = LocalModelRecordSchema.parse(
+        await invoke<LocalModelRecord>('import_local_gguf_model', { filePath: trimmed }),
+      );
+      setImportPath('');
+      setImportOpen(false);
+      await refreshSlotsAndConfigs();
+      setHubTab('on_device');
+      setSelectedLocalId(rec.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const openRunSettingsForQuant = (modelDetail: HfModelDetail, quant: HfQuantizationOption) => {
+    const matchingLocal = localModels.find(
+      (m) =>
+        m.repoId.toLowerCase() === modelDetail.summary.id.toLowerCase() &&
+        m.quantTag.toLowerCase() === quant.quantTag.toLowerCase(),
+    );
+    const modelPath = quant.localPath ?? matchingLocal?.localPath ?? '';
+    const existingPreset = configs.find(
+      (c) =>
+        c.modelPath === modelPath ||
+        (c.repoId === modelDetail.summary.id && c.quantTag === quant.quantTag),
+    );
+    const inferredRole = inferRoleFromCapabilities(modelDetail.summary.capabilities);
+    const inferredTab = inferTargetTabFromCapabilities(modelDetail.summary.capabilities);
+    const defaultCtx = Math.min(modelDetail.summary.contextLength ?? 32768, 32768);
+
+    const initialConfig: LlamaModelConfigInput = existingPreset
+      ? { ...existingPreset }
+      : {
+          id: null,
+          name: `${modelDetail.summary.repoName} (${quant.quantTag})`,
+          role: inferredRole,
+          modelPath,
+          backend: 'auto',
+          ctxSize: defaultCtx,
+          nGpuLayers: 999,
+          flashAttn: 'auto',
+          kvCacheTypeK: 'q8_0',
+          kvCacheTypeV: 'q8_0',
+          promptCaching: true,
+          chatTemplate: null,
+          samplingPreset: 'balanced',
+          temperature: 0.7,
+          topP: 0.9,
+          topK: 40,
+          repeatPenalty: 1.1,
+          parallelSlots: 1,
+          port: null,
+          repoId: modelDetail.summary.id,
+          quantTag: quant.quantTag,
+          vramBudgetPct: 95,
+          gpuMemoryMode: 'default',
+          visionEnabled:
+            modelDetail.summary.capabilities.includes('vision') ||
+            Boolean(matchingLocal?.mmprojPath),
+          mmprojPath: matchingLocal?.mmprojPath ?? null,
+          speculativeDecoding: 'off',
+          batchSize: null,
+          ubatchSize: null,
+          tensorParallelism: false,
+          reasoningBudget: null,
+          reasoningBudgetMessage: null,
+          mmapMode: 'auto',
+          checkpoints: null,
+          cacheRamMb: null,
+          extraArgs: null,
+          alwaysLoadWithSettings: true,
+          targetTab: inferredTab,
+        };
+
+    setRunTarget({
+      title: modelDetail.summary.repoName,
+      quantTag: quant.quantTag,
+      modelSizeBytes: quant.sizeBytes || matchingLocal?.sizeBytes || 4 * 1024 ** 3,
+      paramsBillions: modelDetail.summary.paramsBillions,
+      defaultContextLength: modelDetail.summary.contextLength ?? 32768,
+      initialConfig,
+      savedPresets: configs,
     });
   };
 
-  const handleDeleteConfig = async (configId: string) => {
+  const openRunSettingsForExistingConfig = (cfg: LlamaModelConfig) => {
+    const matchingLocal = localModels.find((m) => m.localPath === cfg.modelPath);
+    setRunTarget({
+      title: cfg.name,
+      quantTag: cfg.quantTag ?? null,
+      modelSizeBytes: matchingLocal?.sizeBytes ?? 4 * 1024 ** 3,
+      paramsBillions: matchingLocal?.paramsBillions ?? null,
+      defaultContextLength: matchingLocal?.contextLength ?? cfg.ctxSize,
+      initialConfig: { ...cfg },
+      savedPresets: configs,
+    });
+  };
+
+  const handleSaveRunSettings = async (input: LlamaModelConfigInput) => {
     if (!isTauriRuntime()) return;
-    setBusy(true);
-    setErrorMessage(null);
+    setBusyAction('save-run');
+    setError(null);
     try {
-      await invoke('delete_llama_model_config', { configId });
-      if (form.id === configId) {
-        setForm(createDefaultForm());
-      }
-      await refreshAll();
+      await invoke<LlamaModelConfig>('upsert_llama_model_config', { input });
+      await refreshSlotsAndConfigs();
+      setRunTarget(null);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
+    }
+  };
+
+  const handleLoadModelAndNavigate = async (input: LlamaModelConfigInput) => {
+    if (!isTauriRuntime()) return;
+    setBusyAction('load-model');
+    setError(null);
+    try {
+      const saved = LlamaModelConfigSchema.parse(
+        await invoke<LlamaModelConfig>('upsert_llama_model_config', { input }),
+      );
+      // Start llama-server slot for llama.cpp-runnable roles
+      await invoke<LlamaSlotStatus>('start_llama_slot', { configId: saved.id });
+      await refreshSlotsAndConfigs();
+      setRunTarget(null);
+      const targetTab = saved.targetTab;
+      if (targetTab && targetTab !== 'models' && onNavigateTab) {
+        onNavigateTab(targetTab);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const handleStartSlot = async (configId: string) => {
     if (!isTauriRuntime()) return;
-    setBusy(true);
-    setErrorMessage(null);
+    setBusyAction(`start:${configId}`);
+    setError(null);
     try {
       await invoke<LlamaSlotStatus>('start_llama_slot', { configId });
-      await refreshAll();
+      await refreshSlotsAndConfigs();
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handleStopSlot = async (configId: string) => {
     if (!isTauriRuntime()) return;
-    setBusy(true);
-    setErrorMessage(null);
+    setBusyAction(`stop:${configId}`);
+    setError(null);
     try {
       await invoke<boolean>('stop_llama_slot', { configId });
-      await refreshAll();
+      await refreshSlotsAndConfigs();
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handleStopAll = async () => {
     if (!isTauriRuntime()) return;
-    setBusy(true);
-    setErrorMessage(null);
+    setBusyAction('stop-all');
+    setError(null);
     try {
       await invoke<number>('stop_all_llama_slots');
-      await refreshAll();
+      await refreshSlotsAndConfigs();
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
-  return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      <header>
-        <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-white">
-          {t('nav:tabs.models.label')}
-        </h1>
-        <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">{t('models:subtitle')}</p>
-      </header>
+  const handleDeleteConfig = async (configId: string) => {
+    if (!isTauriRuntime()) return;
+    setBusyAction(`delete:${configId}`);
+    setError(null);
+    try {
+      await invoke('delete_llama_model_config', { configId });
+      await refreshSlotsAndConfigs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
-      {errorMessage && (
-        <div
-          role="alert"
-          className="rounded-lg border border-red-300 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-        >
-          {errorMessage}
-        </div>
-      )}
+  const activeLocalForDetail = useMemo(() => {
+    if (!detail) return null;
+    const quantTag = selectedQuantId ?? detail.defaultQuantId;
+    return (
+      localModels.find(
+        (m) =>
+          m.repoId.toLowerCase() === detail.summary.id.toLowerCase() &&
+          (!quantTag || m.quantTag.toLowerCase() === quantTag.toLowerCase()),
+      ) ??
+      localModels.find((m) => m.repoId.toLowerCase() === detail.summary.id.toLowerCase()) ??
+      null
+    );
+  }, [detail, selectedQuantId, localModels]);
 
-      {/* 1. Per-Model Configuration Editor */}
-      <form
-        onSubmit={(e) => void handleSaveConfig(e)}
-        className="space-y-4 rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-950/70"
+  const runningCount = slots.filter((s) => s.state === 'running').length;
+
+  const renderLocalModelRow = (item: LocalModelRecord) => {
+    const accent = getAuthorAccent(item.author);
+    const selected = hubTab === 'on_device' && selectedLocalId === item.id;
+    const menuOpen = openRowMenuId === item.id;
+
+    return (
+      <div
+        key={item.id}
+        data-testid={`on-device-item-${item.repoName}`}
+        className={`group relative flex items-center gap-3 rounded-xl border px-3 py-2.5 transition-colors ${
+          selected
+            ? 'border-indigo-500/50 bg-indigo-500/10 dark:border-indigo-500/40 dark:bg-indigo-500/15'
+            : 'border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70'
+        }`}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-medium text-zinc-900 dark:text-white">
-            {t('models:config.title')}
-          </h2>
-          {form.id && (
-            <div className="flex items-center gap-2">
-              <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
-                {t('models:config.editingBadge', { name: form.name })}
+        <button
+          type="button"
+          onClick={() => setSelectedLocalId(item.id)}
+          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+        >
+          <div
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border text-xs font-bold ${accent.bg} ${accent.text}`}
+          >
+            {accent.initials}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
+              {item.repoName}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+              <span className="inline-flex items-center gap-0.5">
+                {item.author}
+                {item.verifiedAuthor && <BadgeCheck className="h-3 w-3 text-emerald-500" />}
               </span>
+              <span>·</span>
+              <span className="font-mono">{item.format.toUpperCase()}</span>
+              {item.paramsBillions && (
+                <>
+                  <span>·</span>
+                  <span className="font-mono">
+                    {t('models:hub.paramsLabel', { value: item.paramsBillions })}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+            <Box className="h-3 w-3" />
+            {formatBytes(item.sizeBytes)}
+          </span>
+        </button>
+
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => setOpenRowMenuId(menuOpen ? null : item.id)}
+            aria-label={t('models:hub.actions.revealInExplorer')}
+            data-testid={`local-row-menu-${item.repoName}`}
+            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
+          >
+            <MoreVertical className="h-4 w-4" />
+          </button>
+
+          {menuOpen && (
+            <div
+              data-testid={`local-row-dropdown-${item.repoName}`}
+              className="absolute right-0 top-8 z-30 w-52 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
+            >
               <button
                 type="button"
-                onClick={() => setForm(createDefaultForm())}
-                className="text-xs text-zinc-500 hover:underline dark:text-zinc-400"
+                onClick={() => {
+                  void handleTogglePin(item.id, !item.isPinned);
+                  setOpenRowMenuId(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
-                {t('models:config.resetButton')}
+                {item.isPinned ? (
+                  <PinOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Pin className="h-3.5 w-3.5" />
+                )}
+                {item.isPinned ? t('models:hub.actions.unpin') : t('models:hub.actions.pin')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleRevealInExplorer(item.localPath);
+                  setOpenRowMenuId(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                {t('models:hub.actions.revealInExplorer')}
+              </button>
+              <div className="my-1 border-t border-zinc-200 dark:border-zinc-800" />
+              <button
+                type="button"
+                onClick={() => {
+                  void handleDeleteLocal(item.id);
+                  setOpenRowMenuId(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {t('models:hub.actions.delete')}
               </button>
             </div>
           )}
         </div>
+      </div>
+    );
+  };
 
-        <div className="grid gap-3 sm:grid-cols-3">
-          <div>
-            <label
-              htmlFor="llama-cfg-name"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.nameLabel')}
-            </label>
-            <input
-              id="llama-cfg-name"
-              type="text"
-              required
-              disabled={busy}
-              value={form.name}
-              onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-              placeholder={t('models:config.namePlaceholder')}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-role"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.roleLabel')}
-            </label>
-            <select
-              id="llama-cfg-role"
-              disabled={busy}
-              value={form.role}
-              onChange={(e) => setForm((p) => ({ ...p, role: e.target.value as LlamaModelRole }))}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            >
-              {ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {t(`models:config.roles.${r}`)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-backend"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.backendLabel')}
-            </label>
-            <select
-              id="llama-cfg-backend"
-              disabled={busy}
-              value={form.backend}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, backend: e.target.value as LlamaBackendSelection }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            >
-              {BACKEND_SELECTIONS.map((b) => (
-                <option key={b} value={b}>
-                  {t(`models:backends.${b}`)}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
+  return (
+    <div className="mx-auto max-w-7xl space-y-6 p-6 md:p-8" data-testid="models-workspace">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <label
-            htmlFor="llama-cfg-path"
-            className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+          <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-white">
+            {t('nav:tabs.models.label')}
+          </h1>
+          <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">{t('models:subtitle')}</p>
+        </div>
+
+        {/* Download transport (Auto / HTTP / Xet) + Open Models Folder (Screenshot 2) */}
+        <div className="flex items-center gap-2">
+          <div
+            role="group"
+            aria-label={t('models:hub.transportLabel')}
+            data-testid="hf-transport-selector"
+            className="inline-flex items-center rounded-full border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-800 dark:bg-zinc-900"
           >
-            {t('models:config.modelPathLabel')}
-          </label>
-          <input
-            id="llama-cfg-path"
-            type="text"
-            required
-            disabled={busy}
-            value={form.modelPath}
-            onChange={(e) => setForm((p) => ({ ...p, modelPath: e.target.value }))}
-            placeholder={t('models:config.modelPathPlaceholder')}
-            className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-          />
-        </div>
-
-        <div className="grid items-end gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          <div>
-            <label
-              htmlFor="llama-cfg-ctx"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.ctxSizeLabel')}
-            </label>
-            <input
-              id="llama-cfg-ctx"
-              type="number"
-              min={256}
-              max={1048576}
-              disabled={busy}
-              value={form.ctxSize}
-              onChange={(e) => setForm((p) => ({ ...p, ctxSize: Number(e.target.value) || 256 }))}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
+            {TRANSPORT_OPTIONS.map((mode) => {
+              const active = downloadSettings.transport === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => void handleChangeTransport(mode)}
+                  aria-pressed={active}
+                  data-testid={`transport-${mode}`}
+                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+                  }`}
+                >
+                  {t(`models:hub.transports.${mode}`)}
+                </button>
+              );
+            })}
           </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-ngl"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.gpuLayersLabel')}
-            </label>
-            <input
-              id="llama-cfg-ngl"
-              type="number"
-              min={-1}
-              max={999}
-              disabled={busy}
-              value={form.nGpuLayers}
-              onChange={(e) => setForm((p) => ({ ...p, nGpuLayers: Number(e.target.value) }))}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-fa"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.flashAttnLabel')}
-            </label>
-            <select
-              id="llama-cfg-fa"
-              disabled={busy}
-              value={form.flashAttn}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, flashAttn: e.target.value as LlamaFlashAttnMode }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            >
-              {FLASH_ATTN_MODES.map((m) => (
-                <option key={m} value={m}>
-                  {t(`models:config.flashAttnModes.${m}`)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-kv-k"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.kvCacheKLabel')}
-            </label>
-            <select
-              id="llama-cfg-kv-k"
-              disabled={busy}
-              value={form.kvCacheTypeK}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, kvCacheTypeK: e.target.value as LlamaKvCacheType }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            >
-              {KV_TYPES.map((k) => (
-                <option key={k} value={k}>
-                  {k}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-kv-v"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.kvCacheVLabel')}
-            </label>
-            <select
-              id="llama-cfg-kv-v"
-              disabled={busy}
-              value={form.kvCacheTypeV}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, kvCacheTypeV: e.target.value as LlamaKvCacheType }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            >
-              {KV_TYPES.map((k) => (
-                <option key={k} value={k}>
-                  {k}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-parallel"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.parallelSlotsLabel')}
-            </label>
-            <input
-              id="llama-cfg-parallel"
-              type="number"
-              min={1}
-              max={32}
-              disabled={busy}
-              value={form.parallelSlots}
-              onChange={(e) =>
-                setForm((p) => ({ ...p, parallelSlots: Number(e.target.value) || 1 }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-        </div>
-
-        {/* Sampling Presets & Parameters */}
-        <div className="grid items-end gap-3 sm:grid-cols-5">
-          <div>
-            <label
-              htmlFor="llama-cfg-preset"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.samplingPresetLabel')}
-            </label>
-            <select
-              id="llama-cfg-preset"
-              disabled={busy}
-              value={form.samplingPreset}
-              onChange={(e) => {
-                const next = e.target.value as LlamaSamplingPreset;
-                if (next === 'custom') {
-                  setForm((p) => ({ ...p, samplingPreset: next }));
-                } else {
-                  setForm((p) => ({ ...p, samplingPreset: next, ...PRESET_VALUES[next] }));
-                }
-              }}
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            >
-              {PRESETS.map((preset) => (
-                <option key={preset} value={preset}>
-                  {t(`models:config.presets.${preset}`)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-temp"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.temperatureLabel')}
-            </label>
-            <input
-              id="llama-cfg-temp"
-              type="number"
-              step="0.05"
-              min={0}
-              max={2}
-              disabled={busy}
-              value={form.temperature}
-              onChange={(e) =>
-                setForm((p) => ({
-                  ...p,
-                  samplingPreset: 'custom',
-                  temperature: Number(e.target.value),
-                }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-topp"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.topPLabel')}
-            </label>
-            <input
-              id="llama-cfg-topp"
-              type="number"
-              step="0.05"
-              min={0}
-              max={1}
-              disabled={busy}
-              value={form.topP}
-              onChange={(e) =>
-                setForm((p) => ({
-                  ...p,
-                  samplingPreset: 'custom',
-                  topP: Number(e.target.value),
-                }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-topk"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.topKLabel')}
-            </label>
-            <input
-              id="llama-cfg-topk"
-              type="number"
-              min={0}
-              max={500}
-              disabled={busy}
-              value={form.topK}
-              onChange={(e) =>
-                setForm((p) => ({
-                  ...p,
-                  samplingPreset: 'custom',
-                  topK: Number(e.target.value),
-                }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="llama-cfg-repeat"
-              className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-            >
-              {t('models:config.repeatPenaltyLabel')}
-            </label>
-            <input
-              id="llama-cfg-repeat"
-              type="number"
-              step="0.05"
-              min={0.5}
-              max={2.5}
-              disabled={busy}
-              value={form.repeatPenalty}
-              onChange={(e) =>
-                setForm((p) => ({
-                  ...p,
-                  samplingPreset: 'custom',
-                  repeatPenalty: Number(e.target.value),
-                }))
-              }
-              className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label
-            htmlFor="llama-cfg-template"
-            className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-          >
-            {t('models:config.chatTemplateLabel')}
-          </label>
-          <textarea
-            id="llama-cfg-template"
-            rows={3}
-            disabled={busy}
-            value={form.chatTemplate ?? ''}
-            onChange={(e) => setForm((p) => ({ ...p, chatTemplate: e.target.value || null }))}
-            placeholder={t('models:config.chatTemplatePlaceholder')}
-            className="mt-1 w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
-            <input
-              id="llama-cfg-prompt-cache"
-              type="checkbox"
-              disabled={busy}
-              checked={form.promptCaching}
-              onChange={(e) => setForm((p) => ({ ...p, promptCaching: e.target.checked }))}
-              className="rounded border-zinc-300 dark:border-zinc-700"
-            />
-            {t('models:config.promptCachingLabel')}
-          </label>
 
           <button
-            type="submit"
-            disabled={busy || !form.name.trim() || !form.modelPath.trim()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+            type="button"
+            onClick={() => void handleOpenModelsFolder()}
+            title={t('models:hub.openModelsFolder')}
+            aria-label={t('models:hub.openModelsFolder')}
+            data-testid="open-models-folder-btn"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
-            <Save className="h-3.5 w-3.5" />
-            {t('models:config.saveButton')}
+            <FolderOpen className="h-4 w-4" />
           </button>
         </div>
-      </form>
+      </div>
 
-      {/* 2. Multi-Slot Process Supervisor & Live Telemetry */}
-      <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-950/70">
-        <div className="flex flex-wrap items-start justify-between gap-2">
+      {error && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+        >
+          {error}
+        </div>
+      )}
+
+      {/* 1. Hugging Face Model Hub & On-Device Manager (Always Split View) */}
+      <section
+        data-testid="model-hub-panel"
+        className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xs dark:border-zinc-800 dark:bg-zinc-950/80"
+      >
+        {/* Top Toolbar */}
+        <div className="flex flex-wrap items-center gap-2.5 border-b border-zinc-200 bg-zinc-50/80 p-3 dark:border-zinc-800 dark:bg-zinc-900/50">
+          {/* Discover / On Device Segmented Tabs */}
+          <div
+            role="tablist"
+            className="inline-flex rounded-full border border-zinc-200 bg-white p-0.5 dark:border-zinc-800 dark:bg-zinc-950"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={hubTab === 'discover'}
+              onClick={() => setHubTab('discover')}
+              data-testid="hub-tab-discover"
+              className={`rounded-full px-4 py-1.5 text-xs font-semibold transition-colors ${
+                hubTab === 'discover'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+              }`}
+            >
+              {t('models:hub.discoverTab')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={hubTab === 'on_device'}
+              onClick={() => setHubTab('on_device')}
+              data-testid="hub-tab-on-device"
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition-colors ${
+                hubTab === 'on_device'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+              }`}
+            >
+              {t('models:hub.onDeviceTab')}
+              {localModels.length > 0 && (
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] ${
+                    hubTab === 'on_device'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-zinc-200 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'
+                  }`}
+                >
+                  {localModels.length}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {/* Search Input */}
+          <div className="relative min-w-52 flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+            <input
+              type="search"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder={t('models:hub.searchPlaceholder')}
+              data-testid="hub-search-input"
+              className="w-full rounded-full border border-zinc-200 bg-white py-1.5 pl-9 pr-4 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+            />
+          </div>
+
+          {/* Filters Button + Popover */}
+          <div ref={filtersRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setFiltersOpen((v) => !v)}
+              aria-expanded={filtersOpen}
+              aria-label={t('models:hub.filtersButton')}
+              data-testid="hub-filters-btn"
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                activeFilterCount > 0 || filtersOpen
+                  ? 'border-indigo-500 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                  : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              {activeFilterCount > 0 && (
+                <span className="rounded-full bg-indigo-600 px-1.5 text-[10px] font-semibold text-white">
+                  {activeFilterCount}
+                </span>
+              )}
+            </button>
+            {filtersOpen && (
+              <ModelFiltersPopover
+                filters={filters}
+                onChange={setFilters}
+                onReset={() => setFilters(DEFAULT_MODEL_FILTERS)}
+              />
+            )}
+          </div>
+
+          {/* Dynamic Format Selector (Requirement 3: ONLY backend-supported formats!) */}
+          <div ref={formatRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setFormatMenuOpen((v) => !v)}
+              aria-expanded={formatMenuOpen}
+              data-testid="hub-format-btn"
+              className="inline-flex items-center gap-2 rounded-full border border-zinc-200 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              {formatFilter === 'recommended' && (
+                <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
+              )}
+              <span>{t(`models:hub.formats.${formatFilter}`)}</span>
+              <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+            </button>
+            {formatMenuOpen && (
+              <div
+                data-testid="hub-format-menu"
+                className="absolute right-0 top-10 z-30 w-56 rounded-2xl border border-zinc-200 bg-white p-1.5 shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
+              >
+                {formatDropdownItems.map((item) => {
+                  const selected = formatFilter === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setFormatFilter(item.id);
+                        setFormatMenuOpen(false);
+                      }}
+                      data-testid={`format-option-${item.id}`}
+                      className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-medium transition-colors ${
+                        selected
+                          ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
+                          : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        {item.id === 'recommended' ? (
+                          <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+                        ) : item.dotClass ? (
+                          <span className={`h-2 w-2 rounded-full ${item.dotClass}`} />
+                        ) : (
+                          <span className="h-2 w-2" />
+                        )}
+                        {t(`models:hub.formats.${item.id}`)}
+                      </span>
+                      {selected && <Check className="h-3.5 w-3.5" />}
+                    </button>
+                  );
+                })}
+                <div className="mt-1 border-t border-zinc-200 px-3 py-1.5 text-[10px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                  {t('models:hub.formats.supportedHint', {
+                    os: supportedFormats.os,
+                    backend: supportedFormats.recommendedBackend.toUpperCase(),
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Sort Dropdown */}
+          <div ref={sortRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setSortMenuOpen((v) => !v)}
+              aria-expanded={sortMenuOpen}
+              data-testid="hub-sort-btn"
+              className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <ArrowDownUp className="h-3.5 w-3.5 text-zinc-400" />
+              <span>{t(`models:hub.sort.${sortOption}`)}</span>
+              <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+            </button>
+            {sortMenuOpen && (
+              <div
+                data-testid="hub-sort-menu"
+                className="absolute right-0 top-10 z-30 w-52 rounded-2xl border border-zinc-200 bg-white p-1.5 shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
+              >
+                {SORT_OPTIONS.map((opt) => {
+                  const selected = sortOption === opt;
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => {
+                        setSortOption(opt);
+                        setSortMenuOpen(false);
+                      }}
+                      data-testid={`sort-option-${opt}`}
+                      className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors ${
+                        selected
+                          ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
+                          : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <span>{t(`models:hub.sort.${opt}`)}</span>
+                      {selected && <Check className="h-3.5 w-3.5" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Always Split View Body */}
+        <div className="grid min-h-[540px] lg:grid-cols-[350px_1fr]">
+          {/* Left Pane (Model List) */}
+          <div className="flex max-h-[640px] flex-col border-b border-zinc-200 lg:border-b-0 lg:border-r dark:border-zinc-800">
+            <div className="flex items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+              <h2 className="text-sm font-semibold text-zinc-900 dark:text-white">
+                {hubTab === 'discover'
+                  ? t('models:hub.discoverHeading')
+                  : t('models:hub.onDeviceHeading')}
+              </h2>
+              <div className="flex items-center gap-1.5">
+                {hubTab === 'on_device' && (
+                  <button
+                    type="button"
+                    onClick={() => setImportOpen((v) => !v)}
+                    data-testid="import-local-toggle-btn"
+                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  >
+                    <Plus className="h-3 w-3" />
+                    {t('models:hub.importLocalButton')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    hubTab === 'discover'
+                      ? void fetchDiscoverModels()
+                      : void refreshSlotsAndConfigs()
+                  }
+                  aria-label={t('models:hub.refreshList')}
+                  className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${discoverLoading ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            </div>
+
+            {hubTab === 'on_device' && importOpen && (
+              <div className="space-y-2 border-b border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-900/60">
+                <input
+                  type="text"
+                  value={importPath}
+                  onChange={(e) => setImportPath(e.target.value)}
+                  placeholder={t('models:hub.importPathPlaceholder')}
+                  data-testid="import-local-path-input"
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setImportOpen(false)}
+                    className="rounded-lg px-2.5 py-1 text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
+                  >
+                    {t('models:hub.importCancel')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction === 'import' || !importPath.trim()}
+                    onClick={() => void handleImportLocalGguf()}
+                    data-testid="import-local-confirm-btn"
+                    className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    {t('models:hub.importConfirm')}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex-1 space-y-1 overflow-y-auto p-2.5">
+              {hubTab === 'discover' ? (
+                discoverLoading && discoverModels.length === 0 ? (
+                  <p className="p-4 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                    {t('models:hub.loadingModels')}
+                  </p>
+                ) : discoverModels.length === 0 ? (
+                  <p className="p-4 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                    {t('models:hub.emptyDiscover')}
+                  </p>
+                ) : (
+                  discoverModels.map((model) => {
+                    const accent = getAuthorAccent(model.author);
+                    const selected = selectedRepoId === model.id;
+                    return (
+                      <button
+                        key={model.id}
+                        type="button"
+                        onClick={() => setSelectedRepoId(model.id)}
+                        data-testid={`discover-item-${model.repoName}`}
+                        className={`flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                          selected
+                            ? 'border-indigo-500/50 bg-indigo-500/10 dark:border-indigo-500/40 dark:bg-indigo-500/15'
+                            : 'border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/70'
+                        }`}
+                      >
+                        <div
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border text-xs font-bold ${accent.bg} ${accent.text}`}
+                        >
+                          {accent.initials}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                              {model.repoName}
+                            </span>
+                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />
+                            {model.onDevice && (
+                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                            <span className="truncate">{model.author}</span>
+                            {model.verifiedAuthor && (
+                              <BadgeCheck className="h-3 w-3 shrink-0 text-emerald-500" />
+                            )}
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                          <div className="flex items-center justify-end gap-2">
+                            <span className="inline-flex items-center gap-0.5">
+                              <Heart className="h-2.5 w-2.5" />
+                              {formatCompactCount(model.likes)}
+                            </span>
+                            <span className="inline-flex items-center gap-0.5">
+                              <Download className="h-2.5 w-2.5" />
+                              {formatCompactCount(model.downloads)}
+                            </span>
+                          </div>
+                          <div className="mt-0.5">{formatRelativeTime(model.lastModified)}</div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )
+              ) : filteredLocalModels.length === 0 ? (
+                <p className="p-4 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                  {t('models:hub.emptyOnDevice')}
+                </p>
+              ) : (
+                <div className="space-y-4">
+                  {pinnedLocals.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                        <Pin className="h-3 w-3" />
+                        {t('models:hub.pinnedSection')}
+                      </div>
+                      {pinnedLocals.map(renderLocalModelRow)}
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    <div className="px-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                      {t('models:hub.allModelsSection')}
+                    </div>
+                    {unpinnedLocals.map(renderLocalModelRow)}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right Pane (Model Detail + Quantizations + Download/Run + README) */}
+          <div className="max-h-[640px] overflow-hidden">
+            <ModelDetailPane
+              detail={detail}
+              localMatch={activeLocalForDetail}
+              loading={detailLoading}
+              selectedQuantId={selectedQuantId}
+              downloadProgress={downloadProgress}
+              onSelectQuant={setSelectedQuantId}
+              onStartDownload={(repoId, quantId) => void handleStartDownload(repoId, quantId)}
+              onPauseDownload={() => void handlePauseDownload()}
+              onCancelDownload={() => void handleCancelDownload()}
+              onOpenRunSettings={openRunSettingsForQuant}
+              onTogglePin={(id, pinned) => void handleTogglePin(id, pinned)}
+              onRevealInExplorer={(path) => void handleRevealInExplorer(path)}
+              onDeleteLocal={(id) => void handleDeleteLocal(id)}
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* 2. Active llama-server Slots & Live Telemetry (Below Model Hub) */}
+      <section
+        data-testid="llama-slots-panel"
+        className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-950/70"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="flex items-center gap-2 text-base font-medium text-zinc-900 dark:text-white">
+            <h2 className="flex items-center gap-2 text-base font-semibold text-zinc-900 dark:text-white">
               <Server className="h-4 w-4 text-emerald-500" />
               {t('models:slots.title')}
             </h2>
@@ -701,63 +1334,76 @@ export function ModelsWorkspace() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={busy}
-              onClick={() => void refreshAll()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              onClick={() => void refreshSlotsAndConfigs()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               {t('models:slots.refreshButton')}
             </button>
             <button
               type="button"
-              disabled={busy || !hasRunningSlot}
+              disabled={runningCount === 0 || busyAction === 'stop-all'}
               onClick={() => void handleStopAll()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-red-300/70 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+              data-testid="stop-all-slots-btn"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/60"
             >
-              <Square className="h-3 w-3" />
+              <Square className="h-3.5 w-3.5" />
               {t('models:slots.stopAllButton')}
             </button>
           </div>
         </div>
 
-        {slots.length === 0 ? (
+        {configs.length === 0 ? (
           <p className="text-xs text-zinc-500 dark:text-zinc-400">{t('models:slots.emptySlots')}</p>
         ) : (
           <div className="space-y-3">
-            {slots.map((slot) => {
-              const isRunning = slot.state === 'running' || slot.state === 'starting';
-              const logsOpen = expandedLogSlotId === slot.configId;
+            {configs.map((cfg) => {
+              const slot = slots.find((s) => s.configId === cfg.id);
+              const state = slot?.state ?? 'stopped';
+              const isRunning = state === 'running' || state === 'starting';
+              const logsOpen = Boolean(expandedLogs[cfg.id]);
+              const logs = slot?.recentLogs ?? [];
+              const stateBadgeClass =
+                state === 'running'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : state === 'error'
+                    ? 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300'
+                    : 'border-zinc-300 bg-zinc-100 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300';
+
               return (
                 <div
-                  key={slot.configId}
-                  data-testid={`llama-slot-${slot.configId}`}
-                  className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-900/50"
+                  key={cfg.id}
+                  data-testid={`llama-slot-card-${cfg.id}`}
+                  className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-800 dark:bg-zinc-900/40"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${slotStateBadgeClass(slot.state)}`}
-                      >
-                        {t(`models:slots.states.${slot.state}`)}
-                      </span>
-                      <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                        {slot.name}
-                      </span>
-                      <span className="rounded bg-zinc-200 px-1.5 py-0.5 font-mono text-[10px] text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                        {t(`models:config.roles.${slot.role}`)}
-                      </span>
-                      <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
-                        {t(`models:backends.${slot.backend}`)}
-                      </span>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-zinc-900 dark:text-white">
+                          {cfg.name}
+                        </span>
+                        <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
+                          {t(`models:config.roles.${cfg.role}`)}
+                        </span>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${stateBadgeClass}`}
+                        >
+                          {t(`models:slots.states.${state}`)}
+                        </span>
+                      </div>
+                      <div className="break-all font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {cfg.modelPath}
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {isRunning ? (
                         <button
                           type="button"
-                          disabled={busy}
-                          onClick={() => void handleStopSlot(slot.configId)}
-                          className="inline-flex items-center gap-1 rounded-md border border-red-400/60 bg-red-50 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 dark:bg-red-950/50 dark:text-red-300"
+                          disabled={busyAction === `stop:${cfg.id}`}
+                          onClick={() => void handleStopSlot(cfg.id)}
+                          data-testid={`stop-slot-${cfg.id}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-700 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
                         >
                           <Square className="h-3 w-3" />
                           {t('models:slots.stopButton')}
@@ -765,98 +1411,115 @@ export function ModelsWorkspace() {
                       ) : (
                         <button
                           type="button"
-                          disabled={busy}
-                          onClick={() => void handleStartSlot(slot.configId)}
-                          className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                          disabled={busyAction === `start:${cfg.id}`}
+                          onClick={() => void handleStartSlot(cfg.id)}
+                          data-testid={`start-slot-${cfg.id}`}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
                         >
                           <Play className="h-3 w-3" />
                           {t('models:slots.startButton')}
                         </button>
                       )}
+                      {cfg.targetTab !== 'models' && onNavigateTab && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateTab(cfg.targetTab)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          {t('models:slots.openWorkspaceButton')}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        disabled={busy}
-                        onClick={() => handleEditConfig(slot.configId)}
-                        className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-2 py-1 text-[11px] text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
+                        onClick={() => openRunSettingsForExistingConfig(cfg)}
+                        className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                       >
-                        <Pencil className="h-3 w-3" />
                         {t('models:slots.editButton')}
                       </button>
                       <button
                         type="button"
-                        disabled={busy}
-                        aria-label={`${t('models:slots.deleteButton')} ${slot.name}`}
-                        onClick={() => void handleDeleteConfig(slot.configId)}
-                        className="rounded-md border border-red-300/60 bg-white p-1 text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:bg-zinc-950 dark:text-red-400"
+                        disabled={busyAction === `delete:${cfg.id}`}
+                        onClick={() => void handleDeleteConfig(cfg.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 px-2 py-1 text-xs text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-3 w-3" />
+                        {t('models:slots.deleteButton')}
                       </button>
                     </div>
                   </div>
 
-                  {/* Live Telemetry Strip: Endpoint, tok/s, KV-Cache, VRAM */}
-                  <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-zinc-600 dark:text-zinc-400">
-                    {slot.endpointUrl && (
-                      <span>{t('models:slots.endpointLabel', { url: slot.endpointUrl })}</span>
-                    )}
-                    {slot.pid && <span>{t('models:slots.pidLabel', { pid: slot.pid })}</span>}
-                    <span>
-                      {slot.metrics.predictedTokensPerSec != null
+                  {/* Live Telemetry Strip */}
+                  <div className="grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 font-mono text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-300">
+                      {slot?.metrics.predictedTokensPerSec != null
                         ? t('models:slots.genTps', {
                             tps: slot.metrics.predictedTokensPerSec.toFixed(1),
                           })
                         : t('models:slots.tpsPending')}
-                    </span>
-                    {slot.metrics.promptTokensPerSec != null && (
-                      <span>
-                        {t('models:slots.promptTps', {
-                          tps: slot.metrics.promptTokensPerSec.toFixed(1),
-                        })}
-                      </span>
-                    )}
-                    <span>
+                    </div>
+                    <div className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 font-mono text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-300">
+                      {slot?.metrics.promptTokensPerSec != null
+                        ? t('models:slots.promptTps', {
+                            tps: slot.metrics.promptTokensPerSec.toFixed(1),
+                          })
+                        : t('models:slots.tpsPending')}
+                    </div>
+                    <div className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 font-mono text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-300">
                       {t('models:slots.kvCacheLabel', {
-                        percent: slot.metrics.kvCacheUsagePercent.toFixed(1),
-                        used: slot.metrics.kvCacheUsedTokens,
-                        total: slot.metrics.kvCacheTotalTokens,
+                        percent: (slot?.metrics.kvCacheUsagePercent ?? 0).toFixed(1),
+                        used: slot?.metrics.kvCacheUsedTokens ?? 0,
+                        total: slot?.metrics.kvCacheTotalTokens ?? cfg.ctxSize,
                       })}
-                    </span>
-                    {slot.metrics.vramUsedMb != null && slot.metrics.vramTotalMb != null && (
-                      <span>
-                        {t('models:slots.vramLabel', {
-                          used: slot.metrics.vramUsedMb,
-                          total: slot.metrics.vramTotalMb,
-                        })}
-                      </span>
-                    )}
+                    </div>
+                    <div className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 font-mono text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-300">
+                      {slot?.metrics.vramUsedMb != null && slot.metrics.vramTotalMb != null
+                        ? t('models:slots.vramLabel', {
+                            used: slot.metrics.vramUsedMb,
+                            total: slot.metrics.vramTotalMb,
+                          })
+                        : `${cfg.ctxSize} ctx · NGL ${cfg.nGpuLayers}`}
+                    </div>
                   </div>
 
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-                    <div
-                      className="h-full rounded-full bg-indigo-500 transition-all"
-                      style={{
-                        width: `${Math.min(100, Math.max(0, slot.metrics.kvCacheUsagePercent))}%`,
-                      }}
-                    />
-                  </div>
+                  {slot?.endpointUrl && (
+                    <div className="flex flex-wrap items-center gap-4 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                      <span>{t('models:slots.endpointLabel', { url: slot.endpointUrl })}</span>
+                      {slot.pid != null && (
+                        <span>{t('models:slots.pidLabel', { pid: slot.pid })}</span>
+                      )}
+                    </div>
+                  )}
 
+                  {slot?.lastError && (
+                    <div className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                      {slot.lastError}
+                    </div>
+                  )}
+
+                  {/* Collapsible Server Log Viewer */}
                   <div>
                     <button
                       type="button"
-                      onClick={() => setExpandedLogSlotId(logsOpen ? null : slot.configId)}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                      onClick={() =>
+                        setExpandedLogs((prev) => ({ ...prev, [cfg.id]: !prev[cfg.id] }))
+                      }
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
                     >
-                      <Terminal className="h-3 w-3" />
-                      {t('models:slots.logsToggle', { count: slot.recentLogs.length })}
+                      <Terminal className="h-3.5 w-3.5" />
+                      {t('models:slots.logsToggle', { count: logs.length })}
+                      {logsOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
                     </button>
                     {logsOpen && (
                       <pre
-                        data-testid={`llama-slot-logs-${slot.configId}`}
-                        className="mt-2 max-h-40 overflow-auto rounded-md bg-zinc-950 p-2.5 font-mono text-[11px] text-emerald-300"
+                        data-testid={`slot-logs-${cfg.id}`}
+                        className="mt-2 max-h-48 overflow-auto rounded-lg border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-200 dark:border-zinc-800"
                       >
-                        {slot.recentLogs.length > 0
-                          ? slot.recentLogs.join('\n')
-                          : t('models:slots.emptyLogs')}
+                        {logs.length > 0 ? logs.join('\n') : t('models:slots.emptyLogs')}
                       </pre>
                     )}
                   </div>
@@ -866,6 +1529,15 @@ export function ModelsWorkspace() {
           </div>
         )}
       </section>
+
+      {/* Run Settings Modal (Basic + Advanced grouped + Live VRAM + Auto-Navigate) */}
+      <ModelRunSettingsModal
+        target={runTarget}
+        busy={busyAction === 'load-model' || busyAction === 'save-run'}
+        onClose={() => setRunTarget(null)}
+        onSaveOnly={handleSaveRunSettings}
+        onLoadModel={handleLoadModelAndNavigate}
+      />
     </div>
   );
 }
