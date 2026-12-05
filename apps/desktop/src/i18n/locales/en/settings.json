@@ -252,5 +252,26 @@
       "wsl2": "WSL2",
       "windows_native": "Windows AppContainer + Job Objects"
     }
+  },
+  "huggingface": {
+    "sectionTitle": "Hugging Face Hub (HF_TOKEN)",
+    "sectionDescription": "Hugging Face access token encrypted inside the Credential Vault (AES-256-GCM). Enables higher download rate limits and access to private or gated repositories.",
+    "statusConfigured": "Token saved ({{preview}})",
+    "statusVerified": "Connected as @{{username}}",
+    "statusNotConfigured": "No token configured",
+    "statusVaultLocked": "Credential Vault is locked — unlock it in the Security tab",
+    "tokenLabel": "Hugging Face Access Token (hf_...)",
+    "tokenPlaceholder": "hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "tokenHint": "The token is stored encrypted in the Credential Vault and automatically scrubbed from all logs.",
+    "saveButton": "Encrypt & Save Token",
+    "verifyButton": "Verify Token",
+    "deleteButton": "Remove Token",
+    "modelsDirLabel": "Default Local Models Directory",
+    "changeDirButton": "Change Folder",
+    "openDirButton": "Open Models Folder",
+    "dirUpdatedNotice": "Models directory updated to: {{dir}}",
+    "savedNotice": "Hugging Face token saved to Credential Vault.",
+    "verifiedNotice": "Token verified successfully for @{{username}}.",
+    "deletedNotice": "Hugging Face token removed."
   }
 }

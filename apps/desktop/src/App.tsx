@@ -1,15 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Languages, Moon, PanelLeftClose, RotateCcw, Sun } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   AppSettingsSchema,
   HardwareTelemetrySchema,
+  HfDownloadProgressSchema,
   LanguagePreferencesSchema,
   SidebarLayoutSchema,
   type AppSettings,
   type EngineHealth,
   type HardwareTelemetry,
+  type HfDownloadProgress,
   type LanguagePreferences,
   type SidecarStatus,
   type SidebarLayout,
@@ -26,12 +28,20 @@ import {
 import { CommandPalette, type CommandPaletteItem } from './components/layout/CommandPalette';
 import { Sidebar } from './components/layout/Sidebar';
 import { WorkspacePlaceholder } from './components/layout/WorkspacePlaceholder';
+import {
+  DownloadToastContainer,
+  type DownloadToastItem,
+} from './components/models/DownloadToastContainer';
+import { extractRepoName } from './components/models/ModelDownloadsPanel';
+import { ModelsWorkspace, type FocusModelRequest } from './components/models/ModelsWorkspace';
 import { AppearanceSettingsCard } from './components/settings/AppearanceSettingsCard';
 import { CommandGuardCard } from './components/settings/CommandGuardCard';
 import { CredentialVaultCard } from './components/settings/CredentialVaultCard';
 import { FolderPoliciesCard } from './components/settings/FolderPoliciesCard';
 import { HardwareSettingsCard } from './components/settings/HardwareSettingsCard';
+import { HuggingFaceSettingsCard } from './components/settings/HuggingFaceSettingsCard';
 import { LanguageSettingsCard } from './components/settings/LanguageSettingsCard';
+import { LlamaBinaryManagerCard } from './components/settings/LlamaBinaryManagerCard';
 import { SandboxManagerCard } from './components/settings/SandboxManagerCard';
 import { SecurityAuditCard } from './components/settings/SecurityAuditCard';
 import { SidebarPreferencesCard } from './components/settings/SidebarPreferencesCard';
@@ -103,6 +113,79 @@ export function App() {
   const [registryVersion, setRegistryVersion] = useState(0);
   const [hydrated, setHydrated] = useState(() => !isTauriRuntime());
   const [errorState, setErrorState] = useState<ErrorState | null>(null);
+
+  // Global Hugging Face multi-model downloads & completion toast notifications
+  const [hfDownloads, setHfDownloads] = useState<HfDownloadProgress[]>([]);
+  const [downloadToasts, setDownloadToasts] = useState<DownloadToastItem[]>([]);
+  const [completedDownloadSeq, setCompletedDownloadSeq] = useState(0);
+  const [focusModelRequest, setFocusModelRequest] = useState<FocusModelRequest | null>(null);
+  const notifiedDownloadKeysRef = useRef<Set<string>>(new Set());
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
+
+  const dismissDownloadToast = useCallback((toastId: string) => {
+    const timer = toastTimersRef.current.get(toastId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(toastId);
+    }
+    setDownloadToasts((current) => current.filter((item) => item.id !== toastId));
+  }, []);
+
+  const pushDownloadToast = useCallback((item: DownloadToastItem) => {
+    setDownloadToasts((current) => [
+      ...current.filter((existing) => existing.id !== item.id),
+      item,
+    ]);
+    const timeoutMs = item.kind === 'completed' ? 10000 : 12000;
+    const timerId = window.setTimeout(() => {
+      toastTimersRef.current.delete(item.id);
+      setDownloadToasts((current) => current.filter((existing) => existing.id !== item.id));
+    }, timeoutMs);
+    toastTimersRef.current.set(item.id, timerId);
+  }, []);
+
+  const reconcileDownloadNotifications = useCallback(
+    (nextList: HfDownloadProgress[], suppressToasts = false) => {
+      let newlyCompleted = false;
+      for (const dl of nextList) {
+        if (dl.status !== 'completed' && dl.status !== 'error') {
+          continue;
+        }
+        const key = `${dl.downloadId ?? `${dl.repoId ?? ''}:${dl.quantId ?? ''}`}:${dl.status}`;
+        if (notifiedDownloadKeysRef.current.has(key)) {
+          continue;
+        }
+        notifiedDownloadKeysRef.current.add(key);
+        if (dl.status === 'completed') {
+          newlyCompleted = true;
+        }
+        if (!suppressToasts) {
+          pushDownloadToast({
+            id: key,
+            kind: dl.status === 'completed' ? 'completed' : 'error',
+            repoId: dl.repoId ?? '',
+            repoName: extractRepoName(dl.repoId) || dl.filename || '',
+            quantId: dl.quantId,
+            errorMessage: dl.error,
+          });
+        }
+      }
+      if (newlyCompleted && !suppressToasts) {
+        setCompletedDownloadSeq((seq) => seq + 1);
+      }
+    },
+    [pushDownloadToast],
+  );
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
 
   useEffect(() => navRegistry.subscribe(() => setRegistryVersion((v) => v + 1)), []);
 
@@ -193,6 +276,99 @@ export function App() {
       active = false;
       window.clearInterval(intervalId);
     };
+  }, []);
+
+  // Hydrate any in-progress HF downloads once on startup (without re-toasting old finished ones)
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    const loadDownloads = async () => {
+      try {
+        const raw = await invoke<HfDownloadProgress[]>('list_hf_downloads');
+        if (!active) return;
+        const parsed = raw.map((item) => HfDownloadProgressSchema.parse(item));
+        reconcileDownloadNotifications(parsed, true);
+        setHfDownloads(parsed);
+      } catch {
+        // Non-fatal
+      }
+    };
+    void loadDownloads();
+    return () => {
+      active = false;
+    };
+  }, [reconcileDownloadNotifications]);
+
+  // Poll active HF downloads globally so completion toasts appear across all tabs
+  const hasTransferringDownload = hfDownloads.some(
+    (d) => d.status === 'downloading' || d.status === 'verifying',
+  );
+  useEffect(() => {
+    if (!isTauriRuntime() || !hasTransferringDownload) return;
+    let active = true;
+    const poll = window.setInterval(async () => {
+      try {
+        const raw = await invoke<HfDownloadProgress[]>('list_hf_downloads');
+        if (!active) return;
+        const parsed = raw.map((item) => HfDownloadProgressSchema.parse(item));
+        setHfDownloads(parsed);
+        reconcileDownloadNotifications(parsed, false);
+      } catch {
+        // Non-fatal
+      }
+    }, 450);
+    return () => {
+      active = false;
+      window.clearInterval(poll);
+    };
+  }, [hasTransferringDownload, reconcileDownloadNotifications]);
+
+  const syncHfDownloads = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    const raw = await invoke<HfDownloadProgress[]>('list_hf_downloads');
+    const parsed = raw.map((item) => HfDownloadProgressSchema.parse(item));
+    setHfDownloads(parsed);
+    reconcileDownloadNotifications(parsed, false);
+  }, [reconcileDownloadNotifications]);
+
+  const handleStartHfDownload = useCallback(
+    async (repoId: string, quantId: string): Promise<HfDownloadProgress | null> => {
+      if (!isTauriRuntime()) return null;
+      const started = HfDownloadProgressSchema.parse(
+        await invoke<HfDownloadProgress>('start_hf_download', { repoId, quantId }),
+      );
+      await syncHfDownloads();
+      return started;
+    },
+    [syncHfDownloads],
+  );
+
+  const handlePauseHfDownload = useCallback(
+    async (downloadId: string | null): Promise<void> => {
+      if (!isTauriRuntime()) return;
+      await invoke<HfDownloadProgress>('pause_hf_download', { downloadId });
+      await syncHfDownloads();
+    },
+    [syncHfDownloads],
+  );
+
+  const handleCancelHfDownload = useCallback(
+    async (downloadId: string | null): Promise<void> => {
+      if (!isTauriRuntime()) return;
+      await invoke<HfDownloadProgress>('cancel_hf_download', { downloadId });
+      await syncHfDownloads();
+    },
+    [syncHfDownloads],
+  );
+
+  const handleOpenModelFromToast = useCallback((repoId: string, quantId: string | null) => {
+    setActiveTabId('models');
+    setFocusModelRequest({
+      repoId,
+      quantId,
+      preferOnDevice: true,
+      nonce: Date.now(),
+    });
   }, []);
 
   void registryVersion;
@@ -545,12 +721,20 @@ export function App() {
             )}
 
             {settingsSection === 'hardware' && (
-              <HardwareSettingsCard
-                settings={appSettings}
-                telemetry={telemetry}
-                disabled={!hydrated || settingsSaving}
-                onUpdate={handleUpdateHardwareSettings}
-              />
+              <div className="space-y-5">
+                <HardwareSettingsCard
+                  settings={appSettings}
+                  telemetry={telemetry}
+                  disabled={!hydrated || settingsSaving}
+                  onUpdate={handleUpdateHardwareSettings}
+                />
+                <LlamaBinaryManagerCard
+                  onBinaryMutated={() => setAuditRefreshSignal((v) => v + 1)}
+                />
+                <HuggingFaceSettingsCard
+                  onTokenMutated={() => setAuditRefreshSignal((v) => v + 1)}
+                />
+              </div>
             )}
 
             {settingsSection === 'security' && (
@@ -626,10 +810,27 @@ export function App() {
               </section>
             )}
           </div>
+        ) : activeTab?.id === 'models' ? (
+          <ModelsWorkspace
+            telemetry={telemetry}
+            onNavigateTab={setActiveTabId}
+            downloads={hfDownloads}
+            completedDownloadSeq={completedDownloadSeq}
+            focusModelRequest={focusModelRequest}
+            onStartDownload={handleStartHfDownload}
+            onPauseDownload={handlePauseHfDownload}
+            onCancelDownload={handleCancelHfDownload}
+          />
         ) : (
           activeTab && <WorkspacePlaceholder tab={activeTab} />
         )}
       </main>
+
+      <DownloadToastContainer
+        toasts={downloadToasts}
+        onDismiss={dismissDownloadToast}
+        onOpenModel={handleOpenModelFromToast}
+      />
 
       <CommandPalette
         open={paletteOpen}

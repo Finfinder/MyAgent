@@ -434,3 +434,435 @@ export const SandboxExecutionResultSchema = z.object({
   mountsApplied: z.array(SandboxMountSpecSchema),
 });
 export type SandboxExecutionResult = z.infer<typeof SandboxExecutionResultSchema>;
+
+/**
+ * Supported precompiled llama-server compute backends.
+ */
+export const LlamaBackendSchema = z.enum(['cuda', 'vulkan', 'rocm', 'metal', 'cpu']);
+export type LlamaBackend = z.infer<typeof LlamaBackendSchema>;
+
+export const LlamaBackendSelectionSchema = z.enum([
+  'auto',
+  'cuda',
+  'vulkan',
+  'rocm',
+  'metal',
+  'cpu',
+]);
+export type LlamaBackendSelection = z.infer<typeof LlamaBackendSelectionSchema>;
+
+export const LlamaBinaryRecordSchema = z.object({
+  backend: LlamaBackendSchema,
+  versionTag: z.string().min(1),
+  assetName: z.string().min(1),
+  binaryPath: z.string().min(1),
+  sha256: z.string().min(1),
+  installedAt: z.string(),
+  updatedAt: z.string(),
+  existsOnDisk: z.boolean(),
+});
+export type LlamaBinaryRecord = z.infer<typeof LlamaBinaryRecordSchema>;
+
+export const LlamaReleaseInfoSchema = z.object({
+  backend: LlamaBackendSchema,
+  versionTag: z.string().min(1),
+  assetName: z.string().min(1),
+  downloadUrl: z.string().url(),
+  expectedSha256: z.string().nullable(),
+  sizeBytes: z.number().int().nonnegative(),
+  updateAvailable: z.boolean(),
+});
+export type LlamaReleaseInfo = z.infer<typeof LlamaReleaseInfoSchema>;
+
+export const LlamaBinaryStatusSchema = z.object({
+  recommendedBackend: LlamaBackendSchema,
+  supportedBackends: z.array(LlamaBackendSchema).min(1),
+  detectedGpuSummary: z.string(),
+  installedBinaries: z.array(LlamaBinaryRecordSchema),
+  latestRelease: LlamaReleaseInfoSchema.nullable(),
+});
+export type LlamaBinaryStatus = z.infer<typeof LlamaBinaryStatusSchema>;
+
+export const LlamaInstallStageSchema = z.enum([
+  'idle',
+  'checking',
+  'downloading_binary',
+  'verifying_binary',
+  'extracting_binary',
+  'downloading_cudart',
+  'verifying_cudart',
+  'extracting_cudart',
+  'finalizing',
+  'completed',
+  'error',
+]);
+export type LlamaInstallStage = z.infer<typeof LlamaInstallStageSchema>;
+
+export const LlamaInstallProgressSchema = z.object({
+  active: z.boolean(),
+  backend: LlamaBackendSchema.nullable(),
+  versionTag: z.string().nullable(),
+  stage: LlamaInstallStageSchema,
+  assetName: z.string().nullable(),
+  downloadedBytes: z.number().int().nonnegative(),
+  totalBytes: z.number().int().nonnegative().nullable(),
+  percent: z.number().min(0).max(100),
+  speedBytesPerSec: z.number().nonnegative().nullable(),
+  stepIndex: z.number().int().nonnegative(),
+  stepCount: z.number().int().nonnegative(),
+  message: z.string().nullable(),
+});
+export type LlamaInstallProgress = z.infer<typeof LlamaInstallProgressSchema>;
+
+export const LlamaModelRoleSchema = z.enum([
+  'chat',
+  'embedding',
+  'vision',
+  'image_gen',
+  'video_gen',
+  'custom',
+]);
+export type LlamaModelRole = z.infer<typeof LlamaModelRoleSchema>;
+
+export const LlamaFlashAttnModeSchema = z.enum(['auto', 'on', 'off']);
+export type LlamaFlashAttnMode = z.infer<typeof LlamaFlashAttnModeSchema>;
+
+export const LlamaKvCacheTypeSchema = z.enum(['f16', 'q8_0', 'q4_0']);
+export type LlamaKvCacheType = z.infer<typeof LlamaKvCacheTypeSchema>;
+
+export const LlamaSamplingPresetSchema = z.enum([
+  'balanced',
+  'precise',
+  'creative',
+  'coding',
+  'custom',
+]);
+export type LlamaSamplingPreset = z.infer<typeof LlamaSamplingPresetSchema>;
+
+export const LlamaGpuMemoryModeSchema = z.enum(['default', 'balanced', 'max_vram', 'cpu_offload']);
+export type LlamaGpuMemoryMode = z.infer<typeof LlamaGpuMemoryModeSchema>;
+
+export const LlamaSpeculativeDecodingSchema = z.enum(['off', 'auto']);
+export type LlamaSpeculativeDecoding = z.infer<typeof LlamaSpeculativeDecodingSchema>;
+
+export const LlamaMmapModeSchema = z.enum(['auto', 'mmap', 'mlock', 'none']);
+export type LlamaMmapMode = z.infer<typeof LlamaMmapModeSchema>;
+
+export const ModelAssignedModuleSchema = z.enum(['chats', 'agents', 'images', 'video', 'rag']);
+export type ModelAssignedModule = z.infer<typeof ModelAssignedModuleSchema>;
+
+export const ModelTargetTabSchema = z.enum(['chats', 'agents', 'images', 'video', 'rag', 'models']);
+export type ModelTargetTab = z.infer<typeof ModelTargetTabSchema>;
+
+export const LlamaModelConfigInputSchema = z.object({
+  id: z.string().min(1).nullable().optional(),
+  name: z.string().min(1).max(128),
+  role: LlamaModelRoleSchema,
+  modelPath: z.string().min(1),
+  backend: LlamaBackendSelectionSchema,
+  ctxSize: z.number().int().min(256).max(1048576),
+  nGpuLayers: z.number().int().min(-1).max(999),
+  flashAttn: LlamaFlashAttnModeSchema,
+  kvCacheTypeK: LlamaKvCacheTypeSchema,
+  kvCacheTypeV: LlamaKvCacheTypeSchema,
+  promptCaching: z.boolean(),
+  chatTemplate: z.string().nullable(),
+  samplingPreset: LlamaSamplingPresetSchema,
+  temperature: z.number().min(0).max(2),
+  topP: z.number().min(0).max(1),
+  topK: z.number().int().min(0).max(500),
+  repeatPenalty: z.number().min(0.5).max(2.5),
+  parallelSlots: z.number().int().min(1).max(32),
+  port: z.number().int().min(1024).max(65535).nullable(),
+  repoId: z.string().nullable().optional(),
+  quantTag: z.string().nullable().optional(),
+  vramBudgetPct: z.number().int().min(10).max(100).optional(),
+  gpuMemoryMode: LlamaGpuMemoryModeSchema.optional(),
+  visionEnabled: z.boolean().optional(),
+  mmprojPath: z.string().nullable().optional(),
+  speculativeDecoding: LlamaSpeculativeDecodingSchema.optional(),
+  batchSize: z.number().int().min(32).max(65536).nullable().optional(),
+  ubatchSize: z.number().int().min(32).max(65536).nullable().optional(),
+  tensorParallelism: z.boolean().optional(),
+  reasoningBudget: z.number().int().min(-1).max(131072).nullable().optional(),
+  reasoningBudgetMessage: z.string().max(512).nullable().optional(),
+  mmapMode: LlamaMmapModeSchema.optional(),
+  checkpoints: z.number().int().min(0).max(64).nullable().optional(),
+  cacheRamMb: z.number().int().min(0).max(1048576).nullable().optional(),
+  extraArgs: z.string().max(1024).nullable().optional(),
+  alwaysLoadWithSettings: z.boolean().optional(),
+  targetTab: ModelTargetTabSchema.optional(),
+  assignedModules: z.array(ModelAssignedModuleSchema).optional(),
+});
+export type LlamaModelConfigInput = z.infer<typeof LlamaModelConfigInputSchema>;
+
+export const LlamaModelConfigSchema = LlamaModelConfigInputSchema.extend({
+  id: z.string().min(1),
+  repoId: z.string().nullable(),
+  quantTag: z.string().nullable(),
+  vramBudgetPct: z.number().int().min(10).max(100),
+  gpuMemoryMode: LlamaGpuMemoryModeSchema,
+  visionEnabled: z.boolean(),
+  mmprojPath: z.string().nullable(),
+  speculativeDecoding: LlamaSpeculativeDecodingSchema,
+  batchSize: z.number().int().nullable(),
+  ubatchSize: z.number().int().nullable(),
+  tensorParallelism: z.boolean(),
+  reasoningBudget: z.number().int().nullable(),
+  reasoningBudgetMessage: z.string().nullable(),
+  mmapMode: LlamaMmapModeSchema,
+  checkpoints: z.number().int().nullable(),
+  cacheRamMb: z.number().int().nullable(),
+  extraArgs: z.string().nullable(),
+  alwaysLoadWithSettings: z.boolean(),
+  targetTab: ModelTargetTabSchema,
+  assignedModules: z.array(ModelAssignedModuleSchema),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type LlamaModelConfig = z.infer<typeof LlamaModelConfigSchema>;
+
+export const LlamaSlotStateSchema = z.enum(['starting', 'running', 'stopped', 'error']);
+export type LlamaSlotState = z.infer<typeof LlamaSlotStateSchema>;
+
+export const LlamaSlotMetricsSchema = z.object({
+  promptTokensPerSec: z.number().nullable(),
+  predictedTokensPerSec: z.number().nullable(),
+  kvCacheUsedTokens: z.number().int().nonnegative(),
+  kvCacheTotalTokens: z.number().int().nonnegative(),
+  kvCacheUsagePercent: z.number().min(0).max(100),
+  vramUsedMb: z.number().int().nonnegative().nullable(),
+  vramTotalMb: z.number().int().nonnegative().nullable(),
+  activeRequests: z.number().int().nonnegative(),
+  healthOk: z.boolean(),
+});
+export type LlamaSlotMetrics = z.infer<typeof LlamaSlotMetricsSchema>;
+
+export const LlamaSlotStatusSchema = z.object({
+  configId: z.string().min(1),
+  name: z.string().min(1),
+  role: LlamaModelRoleSchema,
+  backend: LlamaBackendSchema,
+  state: LlamaSlotStateSchema,
+  port: z.number().int().nullable(),
+  pid: z.number().int().nullable(),
+  endpointUrl: z.string().nullable(),
+  startedAtEpochMs: z.number().int().nullable(),
+  lastError: z.string().nullable(),
+  metrics: LlamaSlotMetricsSchema,
+  recentLogs: z.array(z.string()),
+});
+export type LlamaSlotStatus = z.infer<typeof LlamaSlotStatusSchema>;
+
+// -----------------------------------------------------------------------------
+// Hugging Face Model Hub, VRAM Calculator & Resumable Downloader (Phase 3 #12)
+// -----------------------------------------------------------------------------
+
+export const HfCapabilitySchema = z.enum([
+  'text',
+  'reasoning',
+  'vision',
+  'audio',
+  'embeddings',
+  'image_gen',
+  'video_gen',
+]);
+export type HfCapability = z.infer<typeof HfCapabilitySchema>;
+
+export const HfNativeFormatSchema = z.enum(['gguf', 'mlx']);
+export type HfNativeFormat = z.infer<typeof HfNativeFormatSchema>;
+
+export const HfFormatFilterSchema = z.enum(['all', 'recommended', 'gguf', 'mlx']);
+export type HfFormatFilter = z.infer<typeof HfFormatFilterSchema>;
+
+export const HfSortOptionSchema = z.enum([
+  'latest',
+  'newest',
+  'trending',
+  'downloads',
+  'updated',
+  'likes',
+]);
+export type HfSortOption = z.infer<typeof HfSortOptionSchema>;
+
+export const HfDownloadTransportSchema = z.enum(['auto', 'http', 'xet']);
+export type HfDownloadTransport = z.infer<typeof HfDownloadTransportSchema>;
+
+export const VramFitStatusSchema = z.enum([
+  'fits_vram',
+  'partial_offload',
+  'cpu_only',
+  'too_large',
+]);
+export type VramFitStatus = z.infer<typeof VramFitStatusSchema>;
+
+export const HfSupportedFormatsSchema = z.object({
+  os: z.string().min(1),
+  arch: z.string().min(1),
+  recommendedBackend: LlamaBackendSchema,
+  supportedBackends: z.array(LlamaBackendSchema).min(1),
+  formats: z.array(HfNativeFormatSchema).min(1),
+});
+export type HfSupportedFormats = z.infer<typeof HfSupportedFormatsSchema>;
+
+export const HfSearchQuerySchema = z.object({
+  search: z.string(),
+  capabilities: z.array(HfCapabilitySchema),
+  minParamsB: z.number().min(0).max(1000).nullable(),
+  maxParamsB: z.number().min(0).max(1000).nullable(),
+  minContextK: z.number().min(0).max(2048).nullable(),
+  maxContextK: z.number().min(0).max(2048).nullable(),
+  format: HfFormatFilterSchema,
+  sort: HfSortOptionSchema,
+  limit: z.number().int().min(1).max(60).optional(),
+});
+export type HfSearchQuery = z.infer<typeof HfSearchQuerySchema>;
+
+export const HfModelSummarySchema = z.object({
+  id: z.string().min(1),
+  repoName: z.string().min(1),
+  author: z.string().min(1),
+  verifiedAuthor: z.boolean(),
+  pipelineTag: z.string().nullable(),
+  capabilities: z.array(HfCapabilitySchema),
+  formats: z.array(HfNativeFormatSchema),
+  baseModel: z.string().nullable(),
+  likes: z.number().int().nonnegative(),
+  downloads: z.number().int().nonnegative(),
+  lastModified: z.string().nullable(),
+  createdAt: z.string().nullable(),
+  paramsBillions: z.number().nonnegative().nullable(),
+  contextLength: z.number().int().positive().nullable(),
+  license: z.string().nullable(),
+  isGated: z.boolean(),
+  isPrivate: z.boolean(),
+  onDevice: z.boolean(),
+  isPinned: z.boolean(),
+  localSizeBytes: z.number().int().nonnegative().nullable(),
+});
+export type HfModelSummary = z.infer<typeof HfModelSummarySchema>;
+
+export const HfQuantizationOptionSchema = z.object({
+  id: z.string().min(1),
+  filename: z.string().min(1),
+  quantTag: z.string().min(1),
+  format: HfNativeFormatSchema,
+  sizeBytes: z.number().int().nonnegative(),
+  partFilenames: z.array(z.string().min(1)).min(1),
+  partCount: z.number().int().min(1),
+  sha256: z.string().nullable(),
+  vramEstimateGb: z.number().nonnegative(),
+  ramEstimateGb: z.number().nonnegative(),
+  fitStatus: VramFitStatusSchema,
+  onDevice: z.boolean(),
+  localPath: z.string().nullable(),
+  mmprojFilename: z.string().nullable(),
+});
+export type HfQuantizationOption = z.infer<typeof HfQuantizationOptionSchema>;
+
+export const HfModelDetailSchema = z.object({
+  summary: HfModelSummarySchema,
+  quantizations: z.array(HfQuantizationOptionSchema),
+  readmeMarkdown: z.string(),
+  defaultQuantId: z.string().nullable(),
+});
+export type HfModelDetail = z.infer<typeof HfModelDetailSchema>;
+
+export const HfDownloadStatusSchema = z.enum([
+  'idle',
+  'downloading',
+  'paused',
+  'verifying',
+  'completed',
+  'cancelled',
+  'error',
+]);
+export type HfDownloadStatus = z.infer<typeof HfDownloadStatusSchema>;
+
+export const HfDownloadProgressSchema = z.object({
+  downloadId: z.string().nullable(),
+  repoId: z.string().nullable(),
+  quantId: z.string().nullable(),
+  filename: z.string().nullable(),
+  transportUsed: HfDownloadTransportSchema,
+  status: HfDownloadStatusSchema,
+  currentPart: z.number().int().nonnegative(),
+  totalParts: z.number().int().nonnegative(),
+  downloadedBytes: z.number().int().nonnegative(),
+  totalBytes: z.number().int().nonnegative().nullable(),
+  speedBytesPerSec: z.number().nonnegative().nullable(),
+  percent: z.number().min(0).max(100),
+  sha256Verified: z.boolean(),
+  localPath: z.string().nullable(),
+  error: z.string().nullable(),
+});
+export type HfDownloadProgress = z.infer<typeof HfDownloadProgressSchema>;
+
+export const LocalModelRecordSchema = z.object({
+  id: z.string().min(1),
+  repoId: z.string().min(1),
+  repoName: z.string().min(1),
+  author: z.string().min(1),
+  verifiedAuthor: z.boolean(),
+  quantTag: z.string().min(1),
+  format: HfNativeFormatSchema,
+  pipelineTag: z.string().nullable(),
+  capabilities: z.array(HfCapabilitySchema),
+  paramsBillions: z.number().nonnegative().nullable(),
+  contextLength: z.number().int().positive().nullable(),
+  license: z.string().nullable(),
+  baseModel: z.string().nullable(),
+  localPath: z.string().min(1),
+  partPaths: z.array(z.string().min(1)),
+  mmprojPath: z.string().nullable(),
+  sizeBytes: z.number().int().nonnegative(),
+  sha256: z.string().nullable(),
+  isPinned: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type LocalModelRecord = z.infer<typeof LocalModelRecordSchema>;
+
+export const VramEstimateRequestSchema = z.object({
+  modelSizeBytes: z.number().int().nonnegative(),
+  paramsBillions: z.number().nonnegative().nullable(),
+  ctxSize: z.number().int().min(256).max(1048576),
+  nGpuLayers: z.number().int().min(-1).max(999),
+  kvCacheTypeK: LlamaKvCacheTypeSchema,
+  kvCacheTypeV: LlamaKvCacheTypeSchema,
+  parallelSlots: z.number().int().min(1).max(32),
+  visionEnabled: z.boolean(),
+  vramBudgetPct: z.number().int().min(10).max(100),
+  gpuMemoryMode: LlamaGpuMemoryModeSchema,
+});
+export type VramEstimateRequest = z.infer<typeof VramEstimateRequestSchema>;
+
+export const VramEstimateResponseSchema = z.object({
+  gpuMemoryGib: z.number().nonnegative(),
+  totalMemoryGib: z.number().nonnegative(),
+  availableVramGib: z.number().nonnegative(),
+  availableRamGib: z.number().nonnegative(),
+  weightsGib: z.number().nonnegative(),
+  kvCacheGib: z.number().nonnegative(),
+  computeOverheadGib: z.number().nonnegative(),
+  visionProjectorGib: z.number().nonnegative(),
+  fitStatus: VramFitStatusSchema,
+  exceedsGpu: z.boolean(),
+  recommendedGpuLayers: z.number().int().min(0).max(999),
+});
+export type VramEstimateResponse = z.infer<typeof VramEstimateResponseSchema>;
+
+export const HfTokenStatusSchema = z.object({
+  configured: z.boolean(),
+  vaultLocked: z.boolean(),
+  username: z.string().nullable(),
+  tokenPreview: z.string().nullable(),
+  verifiedAt: z.string().nullable(),
+});
+export type HfTokenStatus = z.infer<typeof HfTokenStatusSchema>;
+
+export const HfDownloadSettingsSchema = z.object({
+  transport: HfDownloadTransportSchema,
+  modelsDir: z.string().min(1),
+});
+export type HfDownloadSettings = z.infer<typeof HfDownloadSettingsSchema>;

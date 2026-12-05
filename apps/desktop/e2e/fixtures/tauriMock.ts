@@ -101,6 +101,168 @@ export interface MockTauriState {
     };
     nextRunId: number;
   };
+  llama: {
+    installedBinaries: Array<{
+      backend: 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu';
+      versionTag: string;
+      assetName: string;
+      binaryPath: string;
+      sha256: string;
+      installedAt: string;
+      updatedAt: string;
+      existsOnDisk: boolean;
+    }>;
+    nextConfigId: number;
+    configs: Array<{
+      id: string;
+      name: string;
+      role: 'chat' | 'embedding' | 'vision' | 'image_gen' | 'video_gen' | 'custom';
+      modelPath: string;
+      backend: 'auto' | 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu';
+      ctxSize: number;
+      nGpuLayers: number;
+      flashAttn: 'auto' | 'on' | 'off';
+      kvCacheTypeK: 'f16' | 'q8_0' | 'q4_0';
+      kvCacheTypeV: 'f16' | 'q8_0' | 'q4_0';
+      promptCaching: boolean;
+      chatTemplate: string | null;
+      samplingPreset: 'balanced' | 'precise' | 'creative' | 'coding' | 'custom';
+      temperature: number;
+      topP: number;
+      topK: number;
+      repeatPenalty: number;
+      parallelSlots: number;
+      port: number | null;
+      repoId: string | null;
+      quantTag: string | null;
+      vramBudgetPct: number;
+      gpuMemoryMode: 'default' | 'balanced' | 'max_vram' | 'cpu_offload';
+      visionEnabled: boolean;
+      mmprojPath: string | null;
+      speculativeDecoding: 'off' | 'auto';
+      batchSize: number | null;
+      ubatchSize: number | null;
+      tensorParallelism: boolean;
+      reasoningBudget: number | null;
+      reasoningBudgetMessage: string | null;
+      mmapMode: 'auto' | 'mmap' | 'mlock' | 'none';
+      checkpoints: number | null;
+      cacheRamMb: number | null;
+      extraArgs: string | null;
+      alwaysLoadWithSettings: boolean;
+      targetTab: 'chats' | 'agents' | 'images' | 'video' | 'rag' | 'models';
+      assignedModules: Array<'chats' | 'agents' | 'images' | 'video' | 'rag'>;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+    runningSlots: Record<
+      string,
+      {
+        port: number;
+        pid: number;
+        logs: string[];
+      }
+    >;
+    installProgress: {
+      active: boolean;
+      backend: 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu' | null;
+      versionTag: string | null;
+      stage:
+        | 'idle'
+        | 'checking'
+        | 'downloading_binary'
+        | 'verifying_binary'
+        | 'extracting_binary'
+        | 'downloading_cudart'
+        | 'verifying_cudart'
+        | 'extracting_cudart'
+        | 'finalizing'
+        | 'completed'
+        | 'error';
+      assetName: string | null;
+      downloadedBytes: number;
+      totalBytes: number | null;
+      percent: number;
+      speedBytesPerSec: number | null;
+      stepIndex: number;
+      stepCount: number;
+      message: string | null;
+    };
+  };
+  hf: {
+    downloadSettings: {
+      transport: 'auto' | 'http' | 'xet';
+      modelsDir: string;
+    };
+    token: {
+      configured: boolean;
+      username: string | null;
+      tokenPreview: string | null;
+      verifiedAt: string | null;
+    };
+    localModels: Array<{
+      id: string;
+      repoId: string;
+      repoName: string;
+      author: string;
+      verifiedAuthor: boolean;
+      quantTag: string;
+      format: 'gguf' | 'mlx';
+      pipelineTag: string | null;
+      capabilities: Array<
+        'text' | 'reasoning' | 'vision' | 'audio' | 'embeddings' | 'image_gen' | 'video_gen'
+      >;
+      paramsBillions: number | null;
+      contextLength: number | null;
+      license: string | null;
+      baseModel: string | null;
+      localPath: string;
+      partPaths: string[];
+      mmprojPath: string | null;
+      sizeBytes: number;
+      sha256: string | null;
+      isPinned: boolean;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+    nextLocalId: number;
+    nextDownloadId: number;
+    downloads: Array<{
+      downloadId: string | null;
+      repoId: string | null;
+      quantId: string | null;
+      filename: string | null;
+      transportUsed: 'auto' | 'http' | 'xet';
+      status: 'idle' | 'downloading' | 'paused' | 'verifying' | 'completed' | 'cancelled' | 'error';
+      currentPart: number;
+      totalParts: number;
+      downloadedBytes: number;
+      totalBytes: number | null;
+      speedBytesPerSec: number | null;
+      percent: number;
+      sha256Verified: boolean;
+      localPath: string | null;
+      error: string | null;
+      pollsRemaining?: number;
+    }>;
+    downloadProgress: {
+      downloadId: string | null;
+      repoId: string | null;
+      quantId: string | null;
+      filename: string | null;
+      transportUsed: 'auto' | 'http' | 'xet';
+      status: 'idle' | 'downloading' | 'paused' | 'verifying' | 'completed' | 'cancelled' | 'error';
+      currentPart: number;
+      totalParts: number;
+      downloadedBytes: number;
+      totalBytes: number | null;
+      speedBytesPerSec: number | null;
+      percent: number;
+      sha256Verified: boolean;
+      localPath: string | null;
+      error: string | null;
+    };
+  };
   auditLogs: MockAuditLogRecord[];
   invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }>;
 }
@@ -179,6 +341,59 @@ export async function installTauriMock(
           containerImage: 'alpine:3.20',
         },
         nextRunId: 1,
+      },
+      llama: {
+        installedBinaries: [],
+        nextConfigId: 1,
+        configs: [],
+        runningSlots: {},
+        installProgress: {
+          active: false,
+          backend: null,
+          versionTag: null,
+          stage: 'idle',
+          assetName: null,
+          downloadedBytes: 0,
+          totalBytes: null,
+          percent: 0,
+          speedBytesPerSec: null,
+          stepIndex: 0,
+          stepCount: 0,
+          message: null,
+        },
+      },
+      hf: {
+        downloadSettings: {
+          transport: 'auto',
+          modelsDir: 'C:\\Users\\Test\\AppData\\Roaming\\MyAgent\\models',
+        },
+        token: {
+          configured: false,
+          username: null,
+          tokenPreview: null,
+          verifiedAt: null,
+        },
+        localModels: [],
+        nextLocalId: 1,
+        nextDownloadId: 1,
+        downloads: [],
+        downloadProgress: {
+          downloadId: null,
+          repoId: null,
+          quantId: null,
+          filename: null,
+          transportUsed: 'auto',
+          status: 'idle',
+          currentPart: 0,
+          totalParts: 0,
+          downloadedBytes: 0,
+          totalBytes: null,
+          speedBytesPerSec: null,
+          percent: 0,
+          sha256Verified: false,
+          localPath: null,
+          error: null,
+        },
       },
       auditLogs: [],
       invokedCommands: [],
@@ -816,6 +1031,833 @@ export async function installTauriMock(
             networkEnabled: cfg.networkEnabled,
             mountsApplied: mounts,
           };
+        }
+
+        case 'get_llama_binary_status':
+          return {
+            recommendedBackend: 'cuda',
+            supportedBackends: ['cuda', 'vulkan', 'cpu'],
+            detectedGpuSummary: 'NVIDIA GeForce RTX 4090',
+            installedBinaries: structuredClone(state.llama.installedBinaries),
+            latestRelease: null,
+          };
+
+        case 'check_llama_binary_updates': {
+          const backend = String(args.backend ?? 'cuda') as
+            'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu';
+          const installed = state.llama.installedBinaries.find((b) => b.backend === backend);
+          return {
+            backend,
+            versionTag: 'b5120',
+            assetName: `llama-b5120-bin-win-${backend}-x64.zip`,
+            downloadUrl: `https://github.com/ggml-org/llama.cpp/releases/download/b5120/llama-b5120-bin-win-${backend}-x64.zip`,
+            expectedSha256: 'a'.repeat(64),
+            sizeBytes: 98_500_000,
+            updateAvailable: installed?.versionTag !== 'b5120',
+          };
+        }
+
+        case 'get_llama_install_progress':
+          return structuredClone(state.llama.installProgress);
+
+        case 'install_llama_binary': {
+          const backend = String(args.backend ?? 'cuda') as
+            'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu';
+          const now = '2026-12-04 01:25:00';
+          const rec = {
+            backend,
+            versionTag: 'b5120',
+            assetName: `llama-b5120-bin-win-${backend}-x64.zip`,
+            binaryPath: `C:\\Users\\Test\\AppData\\Roaming\\MyAgent\\binaries\\llama-server\\${backend}\\b5120\\llama-server.exe`,
+            sha256: 'a'.repeat(64),
+            installedAt: now,
+            updatedAt: now,
+            existsOnDisk: true,
+          };
+          const idx = state.llama.installedBinaries.findIndex((b) => b.backend === backend);
+          if (idx >= 0) {
+            state.llama.installedBinaries[idx] = rec;
+          } else {
+            state.llama.installedBinaries.push(rec);
+          }
+          state.llama.installProgress = {
+            active: false,
+            backend,
+            versionTag: 'b5120',
+            stage: 'completed',
+            assetName: rec.assetName,
+            downloadedBytes: 98_500_000,
+            totalBytes: 98_500_000,
+            percent: 100,
+            speedBytesPerSec: null,
+            stepIndex: backend === 'cuda' ? 2 : 1,
+            stepCount: backend === 'cuda' ? 2 : 1,
+            message: null,
+          };
+          appendAudit('user', 'llama.binary.install', rec.assetName, 'ok', `backend=${backend}`);
+          saveState(state);
+          return structuredClone(rec);
+        }
+
+        case 'list_llama_model_configs':
+          return structuredClone(state.llama.configs);
+
+        case 'upsert_llama_model_config': {
+          const rawInput = args.input as Partial<MockTauriState['llama']['configs'][number]> & {
+            id?: string | null;
+          };
+          const input = {
+            repoId: null,
+            quantTag: null,
+            vramBudgetPct: 95,
+            gpuMemoryMode: 'default' as const,
+            visionEnabled: false,
+            mmprojPath: null,
+            speculativeDecoding: 'off' as const,
+            batchSize: null,
+            ubatchSize: null,
+            tensorParallelism: false,
+            reasoningBudget: null,
+            reasoningBudgetMessage: null,
+            mmapMode: 'auto' as const,
+            checkpoints: null,
+            cacheRamMb: null,
+            extraArgs: null,
+            alwaysLoadWithSettings: true,
+            targetTab: 'chats' as const,
+            assignedModules: ['chats' as const],
+            ...rawInput,
+          } as MockTauriState['llama']['configs'][number] & { id?: string | null };
+          const now = '2026-12-04 01:26:00';
+          const existingIdx = input.id
+            ? state.llama.configs.findIndex((c) => c.id === input.id)
+            : -1;
+          if (existingIdx >= 0) {
+            const updated = {
+              ...state.llama.configs[existingIdx],
+              ...input,
+              id: state.llama.configs[existingIdx].id,
+              updatedAt: now,
+            };
+            state.llama.configs[existingIdx] = updated;
+            saveState(state);
+            return structuredClone(updated);
+          }
+          const existingIds = new Set(state.llama.configs.map((c) => c.id));
+          let seq = state.llama.nextConfigId;
+          while (existingIds.has(`slot-${seq}`)) {
+            seq += 1;
+          }
+          const id = `slot-${seq}`;
+          state.llama.nextConfigId = seq + 1;
+          const created = {
+            ...input,
+            id,
+            createdAt: now,
+            updatedAt: now,
+          };
+          state.llama.configs.push(created);
+          appendAudit('user', 'llama.config.upsert', created.name, 'ok', `role=${created.role}`);
+          saveState(state);
+          return structuredClone(created);
+        }
+
+        case 'delete_llama_model_config': {
+          const configId = String(args.configId ?? '');
+          delete state.llama.runningSlots[configId];
+          state.llama.configs = state.llama.configs.filter((c) => c.id !== configId);
+          saveState(state);
+          return null;
+        }
+
+        case 'list_llama_slots': {
+          return state.llama.configs.map((cfg) => {
+            const running = state.llama.runningSlots[cfg.id];
+            const resolvedBackend = cfg.backend === 'auto' ? 'cuda' : cfg.backend;
+            return {
+              configId: cfg.id,
+              name: cfg.name,
+              role: cfg.role,
+              backend: resolvedBackend,
+              state: running ? 'running' : 'stopped',
+              port: running ? running.port : cfg.port,
+              pid: running ? running.pid : null,
+              endpointUrl: running ? `http://127.0.0.1:${running.port}` : null,
+              startedAtEpochMs: running ? 1733275000000 : null,
+              lastError: null,
+              metrics: {
+                promptTokensPerSec: running ? 320.5 : null,
+                predictedTokensPerSec: running ? 58.4 : null,
+                kvCacheUsedTokens: running ? Math.round(cfg.ctxSize * 0.25) : 0,
+                kvCacheTotalTokens: cfg.ctxSize,
+                kvCacheUsagePercent: running ? 25.0 : 0,
+                vramUsedMb: 6144,
+                vramTotalMb: 24576,
+                activeRequests: running ? 1 : 0,
+                healthOk: Boolean(running),
+              },
+              recentLogs: running ? running.logs : [],
+            };
+          });
+        }
+
+        case 'start_llama_slot': {
+          const configId = String(args.configId ?? '');
+          const cfg = state.llama.configs.find((c) => c.id === configId);
+          if (!cfg) {
+            throw new Error(`Model config not found: ${configId}`);
+          }
+          if (state.llama.installedBinaries.length === 0) {
+            throw new Error('no installed llama-server binary; install one first');
+          }
+          const idx = state.llama.configs.findIndex((c) => c.id === configId);
+          const port = cfg.port ?? 18100 + idx;
+          const pid = 9000 + idx;
+          state.llama.runningSlots[configId] = {
+            port,
+            pid,
+            logs: [
+              `[llama-server] loaded ${cfg.name} (${cfg.role}) on 127.0.0.1:${port}`,
+              'slot 0: eval time = 171.2 ms / 10 tokens ( 58.40 tokens per second)',
+            ],
+          };
+          saveState(state);
+          return {
+            configId: cfg.id,
+            name: cfg.name,
+            role: cfg.role,
+            backend: cfg.backend === 'auto' ? 'cuda' : cfg.backend,
+            state: 'running',
+            port,
+            pid,
+            endpointUrl: `http://127.0.0.1:${port}`,
+            startedAtEpochMs: 1733275000000,
+            lastError: null,
+            metrics: {
+              promptTokensPerSec: 320.5,
+              predictedTokensPerSec: 58.4,
+              kvCacheUsedTokens: Math.round(cfg.ctxSize * 0.25),
+              kvCacheTotalTokens: cfg.ctxSize,
+              kvCacheUsagePercent: 25.0,
+              vramUsedMb: 6144,
+              vramTotalMb: 24576,
+              activeRequests: 1,
+              healthOk: true,
+            },
+            recentLogs: state.llama.runningSlots[configId].logs,
+          };
+        }
+
+        case 'stop_llama_slot': {
+          const configId = String(args.configId ?? '');
+          const existed = configId in state.llama.runningSlots;
+          delete state.llama.runningSlots[configId];
+          saveState(state);
+          return existed;
+        }
+
+        case 'stop_all_llama_slots': {
+          const count = Object.keys(state.llama.runningSlots).length;
+          state.llama.runningSlots = {};
+          saveState(state);
+          return count;
+        }
+
+        case 'get_llama_slot_logs': {
+          const configId = String(args.configId ?? '');
+          return structuredClone(state.llama.runningSlots[configId]?.logs ?? []);
+        }
+
+        case 'get_hf_supported_formats':
+          return {
+            os: 'windows',
+            arch: 'x86_64',
+            recommendedBackend: 'cuda',
+            supportedBackends: ['cuda', 'vulkan', 'cpu'],
+            formats: ['gguf'],
+          };
+
+        case 'get_hf_download_settings':
+          return structuredClone(state.hf.downloadSettings);
+
+        case 'set_hf_download_settings': {
+          const next = args.settings as MockTauriState['hf']['downloadSettings'];
+          state.hf.downloadSettings = structuredClone(next);
+          saveState(state);
+          return structuredClone(state.hf.downloadSettings);
+        }
+
+        case 'get_hf_token_status':
+          return {
+            configured: state.hf.token.configured,
+            vaultLocked: state.vault.locked,
+            username: state.hf.token.username,
+            tokenPreview: state.hf.token.tokenPreview,
+            verifiedAt: state.hf.token.verifiedAt,
+          };
+
+        case 'save_hf_token': {
+          if (state.vault.locked) {
+            throw new Error('Vault is locked');
+          }
+          const raw = String(args.token ?? '').trim();
+          if (raw.length < 8) {
+            throw new Error('Hugging Face token must be at least 8 characters long');
+          }
+          state.hf.token = {
+            configured: true,
+            username: null,
+            tokenPreview: `${raw.slice(0, 5)}••••••••`,
+            verifiedAt: null,
+          };
+          appendAudit('user', 'hf.token.save', 'huggingface.co', 'ok', null);
+          saveState(state);
+          return {
+            configured: true,
+            vaultLocked: false,
+            username: null,
+            tokenPreview: state.hf.token.tokenPreview,
+            verifiedAt: null,
+          };
+        }
+
+        case 'verify_hf_token': {
+          if (!state.hf.token.configured) {
+            throw new Error('No unlocked Hugging Face token configured');
+          }
+          state.hf.token.username = 'rafal_dev';
+          state.hf.token.verifiedAt = '2026-12-04 21:40:00';
+          appendAudit('user', 'hf.token.verify', 'huggingface.co', 'ok', 'user=rafal_dev');
+          saveState(state);
+          return {
+            configured: true,
+            vaultLocked: state.vault.locked,
+            username: 'rafal_dev',
+            tokenPreview: state.hf.token.tokenPreview,
+            verifiedAt: state.hf.token.verifiedAt,
+          };
+        }
+
+        case 'delete_hf_token': {
+          state.hf.token = {
+            configured: false,
+            username: null,
+            tokenPreview: null,
+            verifiedAt: null,
+          };
+          appendAudit('user', 'hf.token.delete', 'huggingface.co', 'ok', null);
+          saveState(state);
+          return {
+            configured: false,
+            vaultLocked: state.vault.locked,
+            username: null,
+            tokenPreview: null,
+            verifiedAt: null,
+          };
+        }
+
+        case 'search_hf_models': {
+          const q = (args.query ?? {}) as {
+            search?: string;
+            capabilities?: string[];
+            minParamsB?: number | null;
+            maxParamsB?: number | null;
+          };
+          const catalog = [
+            {
+              id: 'unsloth/Qwen4-35B-A3B-GGUF',
+              repoName: 'Qwen4-35B-A3B-GGUF',
+              author: 'unsloth',
+              verifiedAuthor: true,
+              pipelineTag: 'image-text-to-text',
+              capabilities: ['vision', 'reasoning'],
+              formats: ['gguf'],
+              baseModel: 'Qwen/Qwen4-35B-A3B',
+              likes: 1300,
+              downloads: 48200,
+              lastModified: '2026-12-04T08:00:00Z',
+              createdAt: '2026-12-01T08:00:00Z',
+              paramsBillions: 35,
+              contextLength: 262144,
+              license: 'apache-2.0',
+              isGated: false,
+              isPrivate: false,
+            },
+            {
+              id: 'bartowski/Llama-3.3-8B-Text-GGUF',
+              repoName: 'Llama-3.3-8B-Text-GGUF',
+              author: 'bartowski',
+              verifiedAuthor: true,
+              pipelineTag: 'text-generation',
+              capabilities: ['text'],
+              formats: ['gguf'],
+              baseModel: 'meta-llama/Llama-3.3-8B',
+              likes: 640,
+              downloads: 95000,
+              lastModified: '2026-12-03T08:00:00Z',
+              createdAt: '2026-11-28T08:00:00Z',
+              paramsBillions: 8,
+              contextLength: 131072,
+              license: 'llama3.3',
+              isGated: false,
+              isPrivate: false,
+            },
+            {
+              id: 'unsloth/MiniMax-H3-Image-GGUF',
+              repoName: 'MiniMax-H3-Image-GGUF',
+              author: 'unsloth',
+              verifiedAuthor: true,
+              pipelineTag: 'text-to-image',
+              capabilities: ['image_gen'],
+              formats: ['gguf'],
+              baseModel: 'MiniMax/H3-Image',
+              likes: 57,
+              downloads: 363800,
+              lastModified: '2026-11-20T08:00:00Z',
+              createdAt: '2026-11-10T08:00:00Z',
+              paramsBillions: 12,
+              contextLength: 4096,
+              license: 'apache-2.0',
+              isGated: false,
+              isPrivate: false,
+            },
+            {
+              id: 'ggml-org/bge-m3-Q8_0-GGUF',
+              repoName: 'bge-m3-Q8_0-GGUF',
+              author: 'ggml-org',
+              verifiedAuthor: true,
+              pipelineTag: 'feature-extraction',
+              capabilities: ['embeddings'],
+              formats: ['gguf'],
+              baseModel: 'BAAI/bge-m3',
+              likes: 210,
+              downloads: 120000,
+              lastModified: '2026-11-28T08:00:00Z',
+              createdAt: '2026-11-01T08:00:00Z',
+              paramsBillions: 0.6,
+              contextLength: 8192,
+              license: 'mit',
+              isGated: false,
+              isPrivate: false,
+            },
+          ];
+
+          const search = (q.search ?? '').toLowerCase();
+          const caps = q.capabilities ?? [];
+          return catalog
+            .filter((item) => {
+              if (
+                search &&
+                !item.repoName.toLowerCase().includes(search) &&
+                !item.author.toLowerCase().includes(search)
+              ) {
+                return false;
+              }
+              if (caps.length > 0 && !item.capabilities.some((c) => caps.includes(c))) {
+                return false;
+              }
+              if (q.minParamsB != null && item.paramsBillions < q.minParamsB) return false;
+              if (q.maxParamsB != null && item.paramsBillions > q.maxParamsB) return false;
+              return true;
+            })
+            .map((item) => {
+              const locals = state.hf.localModels.filter((m) => m.repoId === item.id);
+              return {
+                ...item,
+                onDevice: locals.length > 0,
+                isPinned: locals.some((m) => m.isPinned),
+                localSizeBytes:
+                  locals.length > 0 ? locals.reduce((sum, m) => sum + m.sizeBytes, 0) : null,
+              };
+            });
+        }
+
+        case 'get_hf_model_detail': {
+          const repoId = String(args.repoId ?? '');
+          const locals = state.hf.localModels.filter((m) => m.repoId === repoId);
+          const isImage = repoId.includes('Image');
+          const isEmbed = repoId.includes('bge-m3');
+          const repoName = repoId.split('/')[1] ?? repoId;
+          const author = repoId.split('/')[0] ?? 'unsloth';
+          const capabilities = isImage
+            ? ['image_gen']
+            : isEmbed
+              ? ['embeddings']
+              : ['text', 'vision', 'reasoning'];
+          const quants = isImage
+            ? [
+                {
+                  id: 'Q4_K_M',
+                  filename: 'MiniMax-H3-Image-Q4_K_M.gguf',
+                  quantTag: 'Q4_K_M',
+                  format: 'gguf',
+                  sizeBytes: 7_500_000_000,
+                  partFilenames: ['MiniMax-H3-Image-Q4_K_M.gguf'],
+                  partCount: 1,
+                  sha256: 'c'.repeat(64),
+                  vramEstimateGb: 8.4,
+                  ramEstimateGb: 8.8,
+                  fitStatus: 'fits_vram',
+                  mmprojFilename: null,
+                },
+              ]
+            : [
+                {
+                  id: 'UD-Q4_K_M',
+                  filename: `${repoName}-UD-Q4_K_M-00001-of-00002.gguf`,
+                  quantTag: 'UD-Q4_K_M',
+                  format: 'gguf',
+                  sizeBytes: 18_500_000_000,
+                  partFilenames: [
+                    `${repoName}-UD-Q4_K_M-00001-of-00002.gguf`,
+                    `${repoName}-UD-Q4_K_M-00002-of-00002.gguf`,
+                  ],
+                  partCount: 2,
+                  sha256: 'b'.repeat(64),
+                  vramEstimateGb: 19.6,
+                  ramEstimateGb: 20.1,
+                  fitStatus: 'fits_vram',
+                  mmprojFilename: 'mmproj-BF16.gguf',
+                },
+                {
+                  id: 'Q8_0',
+                  filename: `${repoName}-Q8_0.gguf`,
+                  quantTag: 'Q8_0',
+                  format: 'gguf',
+                  sizeBytes: 36_000_000_000,
+                  partFilenames: [`${repoName}-Q8_0.gguf`],
+                  partCount: 1,
+                  sha256: 'd'.repeat(64),
+                  vramEstimateGb: 38.2,
+                  ramEstimateGb: 40.5,
+                  fitStatus: 'partial_offload',
+                  mmprojFilename: 'mmproj-BF16.gguf',
+                },
+              ];
+
+          const mappedQuants = quants.map((q) => {
+            const match = locals.find((l) => l.quantTag === q.quantTag);
+            return {
+              ...q,
+              onDevice: Boolean(match),
+              localPath: match?.localPath ?? null,
+            };
+          });
+
+          return {
+            summary: {
+              id: repoId,
+              repoName,
+              author,
+              verifiedAuthor: true,
+              pipelineTag: isImage
+                ? 'text-to-image'
+                : isEmbed
+                  ? 'feature-extraction'
+                  : 'image-text-to-text',
+              capabilities,
+              formats: ['gguf'],
+              baseModel: isImage ? 'MiniMax/H3-Image' : 'Qwen/Qwen4-35B-A3B',
+              likes: isImage ? 57 : 1300,
+              downloads: isImage ? 363800 : 48200,
+              lastModified: '2026-12-04T08:00:00Z',
+              createdAt: '2026-12-01T08:00:00Z',
+              paramsBillions: isImage ? 12 : isEmbed ? 0.6 : 35,
+              contextLength: isImage ? 4096 : 262144,
+              license: 'apache-2.0',
+              isGated: false,
+              isPrivate: false,
+              onDevice: locals.length > 0,
+              isPinned: locals.some((m) => m.isPinned),
+              localSizeBytes:
+                locals.length > 0 ? locals.reduce((s, m) => s + m.sizeBytes, 0) : null,
+            },
+            quantizations: mappedQuants,
+            readmeMarkdown: `# ${repoName}\n\nOptimized GGUF quantizations with SHA-256 verification.\n\n- Supports fast local inference via llama.cpp`,
+            defaultQuantId: mappedQuants[0]?.id ?? null,
+          };
+        }
+
+        case 'estimate_model_vram': {
+          const req = args.request as {
+            modelSizeBytes: number;
+            ctxSize: number;
+            nGpuLayers: number;
+            visionEnabled: boolean;
+          };
+          const weightsGib = Number((req.modelSizeBytes / 1024 ** 3).toFixed(2));
+          const kvCacheGib = Number(((req.ctxSize / 8192) * 0.55).toFixed(2));
+          const computeOverheadGib = 0.45;
+          const visionProjectorGib = req.visionEnabled ? 0.65 : 0;
+          const totalMemoryGib = Number(
+            (weightsGib + kvCacheGib + computeOverheadGib + visionProjectorGib).toFixed(2),
+          );
+          const gpuMemoryGib = req.nGpuLayers === 0 ? 0 : totalMemoryGib;
+          const exceedsGpu = gpuMemoryGib > 24 * 0.95;
+          return {
+            gpuMemoryGib,
+            totalMemoryGib,
+            availableVramGib: 24.0,
+            availableRamGib: 32.0,
+            weightsGib,
+            kvCacheGib,
+            computeOverheadGib,
+            visionProjectorGib,
+            fitStatus: exceedsGpu ? 'partial_offload' : 'fits_vram',
+            exceedsGpu,
+            recommendedGpuLayers: exceedsGpu ? 32 : 999,
+          };
+        }
+
+        case 'start_hf_download': {
+          const repoId = String(args.repoId ?? '');
+          const quantId = String(args.quantId ?? 'UD-Q4_K_M');
+          const repoName = repoId.split('/')[1] ?? repoId;
+          const isImage = repoId.includes('Image');
+          const localPath = `${state.hf.downloadSettings.modelsDir}\\${repoId.replace('/', '--')}\\${repoName}-${quantId}.gguf`;
+          const sizeBytes = isImage ? 7_500_000_000 : 18_500_000_000;
+          const entry = {
+            downloadId: `dl-mock-${state.hf.nextDownloadId++}`,
+            repoId,
+            quantId,
+            filename: `${repoName}-${quantId}.gguf`,
+            transportUsed: state.hf.downloadSettings.transport,
+            status: 'downloading' as const,
+            currentPart: 1,
+            totalParts: isImage ? 1 : 2,
+            downloadedBytes: Math.round(sizeBytes * 0.35),
+            totalBytes: sizeBytes,
+            speedBytesPerSec: 42_000_000,
+            percent: 35,
+            sha256Verified: false,
+            localPath,
+            error: null,
+            pollsRemaining: 3,
+          };
+          state.hf.downloads = state.hf.downloads.filter(
+            (d) => !(d.repoId === repoId && d.quantId === quantId),
+          );
+          state.hf.downloads.push(entry);
+          state.hf.downloadProgress = {
+            downloadId: entry.downloadId,
+            repoId: entry.repoId,
+            quantId: entry.quantId,
+            filename: entry.filename,
+            transportUsed: entry.transportUsed,
+            status: entry.status,
+            currentPart: entry.currentPart,
+            totalParts: entry.totalParts,
+            downloadedBytes: entry.downloadedBytes,
+            totalBytes: entry.totalBytes,
+            speedBytesPerSec: entry.speedBytesPerSec,
+            percent: entry.percent,
+            sha256Verified: entry.sha256Verified,
+            localPath: entry.localPath,
+            error: entry.error,
+          };
+          saveState(state);
+          return structuredClone(state.hf.downloadProgress);
+        }
+
+        case 'list_hf_downloads': {
+          for (const dl of state.hf.downloads) {
+            if (dl.status === 'downloading') {
+              const rem = (dl.pollsRemaining ?? 1) - 1;
+              dl.pollsRemaining = rem;
+              const total = dl.totalBytes ?? 10_000_000_000;
+              if (rem <= 0) {
+                dl.status = 'completed';
+                dl.currentPart = dl.totalParts;
+                dl.downloadedBytes = total;
+                dl.speedBytesPerSec = null;
+                dl.percent = 100;
+                dl.sha256Verified = true;
+                const repoId = dl.repoId ?? '';
+                const quantId = dl.quantId ?? 'UD-Q4_K_M';
+                const repoName = repoId.split('/')[1] ?? repoId;
+                const author = repoId.split('/')[0] ?? 'unsloth';
+                const isImage = repoId.includes('Image');
+                const localPath =
+                  dl.localPath ??
+                  `${state.hf.downloadSettings.modelsDir}\\${repoId.replace('/', '--')}\\${repoName}-${quantId}.gguf`;
+                const existing = state.hf.localModels.find(
+                  (m) => m.repoId === repoId && m.quantTag === quantId,
+                );
+                if (!existing && repoId) {
+                  state.hf.localModels.push({
+                    id: `local-${state.hf.nextLocalId++}`,
+                    repoId,
+                    repoName,
+                    author,
+                    verifiedAuthor: true,
+                    quantTag: quantId,
+                    format: 'gguf',
+                    pipelineTag: isImage ? 'text-to-image' : 'image-text-to-text',
+                    capabilities: isImage ? ['image_gen'] : ['text', 'vision', 'reasoning'],
+                    paramsBillions: isImage ? 12 : 35,
+                    contextLength: isImage ? 4096 : 262144,
+                    license: 'apache-2.0',
+                    baseModel: isImage ? 'MiniMax/H3-Image' : 'Qwen/Qwen4-35B-A3B',
+                    localPath,
+                    partPaths: [localPath],
+                    mmprojPath: isImage
+                      ? null
+                      : `${state.hf.downloadSettings.modelsDir}\\mmproj-BF16.gguf`,
+                    sizeBytes: total,
+                    sha256: 'b'.repeat(64),
+                    isPinned: false,
+                    createdAt: '2026-12-04 21:42:00',
+                    updatedAt: '2026-12-04 21:42:00',
+                  });
+                }
+              } else if (rem === 1) {
+                dl.percent = 75;
+                dl.downloadedBytes = Math.round(total * 0.75);
+                dl.currentPart = dl.totalParts;
+              } else {
+                dl.percent = 45;
+                dl.downloadedBytes = Math.round(total * 0.45);
+              }
+            }
+          }
+          const latest = state.hf.downloads[state.hf.downloads.length - 1];
+          if (latest) {
+            state.hf.downloadProgress = {
+              downloadId: latest.downloadId,
+              repoId: latest.repoId,
+              quantId: latest.quantId,
+              filename: latest.filename,
+              transportUsed: latest.transportUsed,
+              status: latest.status,
+              currentPart: latest.currentPart,
+              totalParts: latest.totalParts,
+              downloadedBytes: latest.downloadedBytes,
+              totalBytes: latest.totalBytes,
+              speedBytesPerSec: latest.speedBytesPerSec,
+              percent: latest.percent,
+              sha256Verified: latest.sha256Verified,
+              localPath: latest.localPath,
+              error: latest.error,
+            };
+          }
+          saveState(state);
+          return state.hf.downloads.map((d) => ({
+            downloadId: d.downloadId,
+            repoId: d.repoId,
+            quantId: d.quantId,
+            filename: d.filename,
+            transportUsed: d.transportUsed,
+            status: d.status,
+            currentPart: d.currentPart,
+            totalParts: d.totalParts,
+            downloadedBytes: d.downloadedBytes,
+            totalBytes: d.totalBytes,
+            speedBytesPerSec: d.speedBytesPerSec,
+            percent: d.percent,
+            sha256Verified: d.sha256Verified,
+            localPath: d.localPath,
+            error: d.error,
+          }));
+        }
+
+        case 'get_hf_download_progress':
+          return structuredClone(state.hf.downloadProgress);
+
+        case 'pause_hf_download': {
+          const id = (args.downloadId as string | null | undefined) ?? null;
+          const target = id
+            ? state.hf.downloads.find((d) => d.downloadId === id)
+            : state.hf.downloads[state.hf.downloads.length - 1];
+          if (target) {
+            target.status = 'paused';
+            target.speedBytesPerSec = null;
+          }
+          state.hf.downloadProgress.status = 'paused';
+          saveState(state);
+          return structuredClone(state.hf.downloadProgress);
+        }
+
+        case 'cancel_hf_download': {
+          const id = (args.downloadId as string | null | undefined) ?? null;
+          const target = id
+            ? state.hf.downloads.find((d) => d.downloadId === id)
+            : state.hf.downloads[state.hf.downloads.length - 1];
+          if (target) {
+            target.status = 'cancelled';
+            target.speedBytesPerSec = null;
+          }
+          state.hf.downloadProgress.status = 'cancelled';
+          saveState(state);
+          return structuredClone(state.hf.downloadProgress);
+        }
+
+        case 'list_local_models':
+          return structuredClone(
+            [...state.hf.localModels].sort((a, b) => Number(b.isPinned) - Number(a.isPinned)),
+          );
+
+        case 'toggle_pin_local_model': {
+          const id = String(args.id ?? '');
+          const pinned = Boolean(args.pinned);
+          const item = state.hf.localModels.find((m) => m.id === id);
+          if (!item) throw new Error(`Local model not found: ${id}`);
+          item.isPinned = pinned;
+          saveState(state);
+          return structuredClone(item);
+        }
+
+        case 'delete_local_model': {
+          const id = String(args.id ?? '');
+          state.hf.localModels = state.hf.localModels.filter((m) => m.id !== id);
+          saveState(state);
+          return null;
+        }
+
+        case 'import_local_gguf_model': {
+          const filePath = String(args.filePath ?? '').trim();
+          const name = (filePath.split(/[\\/]/).pop() ?? 'local-model.gguf').replace(
+            /\.gguf$/i,
+            '',
+          );
+          const created = {
+            id: `local-${state.hf.nextLocalId++}`,
+            repoId: `local/${name}`,
+            repoName: name,
+            author: 'local',
+            verifiedAuthor: false,
+            quantTag: 'Q4_K_M',
+            format: 'gguf' as const,
+            pipelineTag: 'text-generation',
+            capabilities: ['text' as const],
+            paramsBillions: 7,
+            contextLength: 32768,
+            license: null,
+            baseModel: null,
+            localPath: filePath,
+            partPaths: [filePath],
+            mmprojPath: null,
+            sizeBytes: 4_500_000_000,
+            sha256: null,
+            isPinned: false,
+            createdAt: '2026-12-04 21:44:00',
+            updatedAt: '2026-12-04 21:44:00',
+          };
+          state.hf.localModels.push(created);
+          saveState(state);
+          return structuredClone(created);
+        }
+
+        case 'reveal_model_in_explorer':
+          return null;
+
+        case 'open_models_directory':
+          return state.hf.downloadSettings.modelsDir;
+
+        case 'pick_models_directory': {
+          state.hf.downloadSettings.modelsDir = 'D:\\AI\\Models';
+          appendAudit('user', 'hf.models_dir.update', 'D:\\AI\\Models', 'ok', null);
+          saveState(state);
+          return structuredClone(state.hf.downloadSettings);
         }
 
         case 'set_vault_master_password': {
