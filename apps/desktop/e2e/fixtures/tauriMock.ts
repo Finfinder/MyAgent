@@ -226,6 +226,25 @@ export interface MockTauriState {
       updatedAt: string;
     }>;
     nextLocalId: number;
+    nextDownloadId: number;
+    downloads: Array<{
+      downloadId: string | null;
+      repoId: string | null;
+      quantId: string | null;
+      filename: string | null;
+      transportUsed: 'auto' | 'http' | 'xet';
+      status: 'idle' | 'downloading' | 'paused' | 'verifying' | 'completed' | 'cancelled' | 'error';
+      currentPart: number;
+      totalParts: number;
+      downloadedBytes: number;
+      totalBytes: number | null;
+      speedBytesPerSec: number | null;
+      percent: number;
+      sha256Verified: boolean;
+      localPath: string | null;
+      error: string | null;
+      pollsRemaining?: number;
+    }>;
     downloadProgress: {
       downloadId: string | null;
       repoId: string | null;
@@ -356,6 +375,8 @@ export async function installTauriMock(
         },
         localModels: [],
         nextLocalId: 1,
+        nextDownloadId: 1,
+        downloads: [],
         downloadProgress: {
           downloadId: null,
           repoId: null,
@@ -1592,73 +1613,183 @@ export async function installTauriMock(
           const repoId = String(args.repoId ?? '');
           const quantId = String(args.quantId ?? 'UD-Q4_K_M');
           const repoName = repoId.split('/')[1] ?? repoId;
-          const author = repoId.split('/')[0] ?? 'unsloth';
           const isImage = repoId.includes('Image');
           const localPath = `${state.hf.downloadSettings.modelsDir}\\${repoId.replace('/', '--')}\\${repoName}-${quantId}.gguf`;
           const sizeBytes = isImage ? 7_500_000_000 : 18_500_000_000;
-          const existing = state.hf.localModels.find(
-            (m) => m.repoId === repoId && m.quantTag === quantId,
-          );
-          if (!existing) {
-            state.hf.localModels.push({
-              id: `local-${state.hf.nextLocalId++}`,
-              repoId,
-              repoName,
-              author,
-              verifiedAuthor: true,
-              quantTag: quantId,
-              format: 'gguf',
-              pipelineTag: isImage ? 'text-to-image' : 'image-text-to-text',
-              capabilities: isImage ? ['image_gen'] : ['text', 'vision', 'reasoning'],
-              paramsBillions: isImage ? 12 : 35,
-              contextLength: isImage ? 4096 : 262144,
-              license: 'apache-2.0',
-              baseModel: isImage ? 'MiniMax/H3-Image' : 'Qwen/Qwen4-35B-A3B',
-              localPath,
-              partPaths: [localPath],
-              mmprojPath: isImage
-                ? null
-                : `${state.hf.downloadSettings.modelsDir}\\mmproj-BF16.gguf`,
-              sizeBytes,
-              sha256: 'b'.repeat(64),
-              isPinned: false,
-              createdAt: '2026-12-04 21:42:00',
-              updatedAt: '2026-12-04 21:42:00',
-            });
-          }
-          state.hf.downloadProgress = {
-            downloadId: 'dl-mock-1',
+          const entry = {
+            downloadId: `dl-mock-${state.hf.nextDownloadId++}`,
             repoId,
             quantId,
             filename: `${repoName}-${quantId}.gguf`,
             transportUsed: state.hf.downloadSettings.transport,
-            status: 'completed',
-            currentPart: isImage ? 1 : 2,
+            status: 'downloading' as const,
+            currentPart: 1,
             totalParts: isImage ? 1 : 2,
-            downloadedBytes: sizeBytes,
+            downloadedBytes: Math.round(sizeBytes * 0.35),
             totalBytes: sizeBytes,
-            speedBytesPerSec: null,
-            percent: 100,
-            sha256Verified: true,
+            speedBytesPerSec: 42_000_000,
+            percent: 35,
+            sha256Verified: false,
             localPath,
             error: null,
+            pollsRemaining: 3,
+          };
+          state.hf.downloads = state.hf.downloads.filter(
+            (d) => !(d.repoId === repoId && d.quantId === quantId),
+          );
+          state.hf.downloads.push(entry);
+          state.hf.downloadProgress = {
+            downloadId: entry.downloadId,
+            repoId: entry.repoId,
+            quantId: entry.quantId,
+            filename: entry.filename,
+            transportUsed: entry.transportUsed,
+            status: entry.status,
+            currentPart: entry.currentPart,
+            totalParts: entry.totalParts,
+            downloadedBytes: entry.downloadedBytes,
+            totalBytes: entry.totalBytes,
+            speedBytesPerSec: entry.speedBytesPerSec,
+            percent: entry.percent,
+            sha256Verified: entry.sha256Verified,
+            localPath: entry.localPath,
+            error: entry.error,
           };
           saveState(state);
           return structuredClone(state.hf.downloadProgress);
         }
 
+        case 'list_hf_downloads': {
+          for (const dl of state.hf.downloads) {
+            if (dl.status === 'downloading') {
+              const rem = (dl.pollsRemaining ?? 1) - 1;
+              dl.pollsRemaining = rem;
+              const total = dl.totalBytes ?? 10_000_000_000;
+              if (rem <= 0) {
+                dl.status = 'completed';
+                dl.currentPart = dl.totalParts;
+                dl.downloadedBytes = total;
+                dl.speedBytesPerSec = null;
+                dl.percent = 100;
+                dl.sha256Verified = true;
+                const repoId = dl.repoId ?? '';
+                const quantId = dl.quantId ?? 'UD-Q4_K_M';
+                const repoName = repoId.split('/')[1] ?? repoId;
+                const author = repoId.split('/')[0] ?? 'unsloth';
+                const isImage = repoId.includes('Image');
+                const localPath =
+                  dl.localPath ??
+                  `${state.hf.downloadSettings.modelsDir}\\${repoId.replace('/', '--')}\\${repoName}-${quantId}.gguf`;
+                const existing = state.hf.localModels.find(
+                  (m) => m.repoId === repoId && m.quantTag === quantId,
+                );
+                if (!existing && repoId) {
+                  state.hf.localModels.push({
+                    id: `local-${state.hf.nextLocalId++}`,
+                    repoId,
+                    repoName,
+                    author,
+                    verifiedAuthor: true,
+                    quantTag: quantId,
+                    format: 'gguf',
+                    pipelineTag: isImage ? 'text-to-image' : 'image-text-to-text',
+                    capabilities: isImage ? ['image_gen'] : ['text', 'vision', 'reasoning'],
+                    paramsBillions: isImage ? 12 : 35,
+                    contextLength: isImage ? 4096 : 262144,
+                    license: 'apache-2.0',
+                    baseModel: isImage ? 'MiniMax/H3-Image' : 'Qwen/Qwen4-35B-A3B',
+                    localPath,
+                    partPaths: [localPath],
+                    mmprojPath: isImage
+                      ? null
+                      : `${state.hf.downloadSettings.modelsDir}\\mmproj-BF16.gguf`,
+                    sizeBytes: total,
+                    sha256: 'b'.repeat(64),
+                    isPinned: false,
+                    createdAt: '2026-12-04 21:42:00',
+                    updatedAt: '2026-12-04 21:42:00',
+                  });
+                }
+              } else if (rem === 1) {
+                dl.percent = 75;
+                dl.downloadedBytes = Math.round(total * 0.75);
+                dl.currentPart = dl.totalParts;
+              } else {
+                dl.percent = 45;
+                dl.downloadedBytes = Math.round(total * 0.45);
+              }
+            }
+          }
+          const latest = state.hf.downloads[state.hf.downloads.length - 1];
+          if (latest) {
+            state.hf.downloadProgress = {
+              downloadId: latest.downloadId,
+              repoId: latest.repoId,
+              quantId: latest.quantId,
+              filename: latest.filename,
+              transportUsed: latest.transportUsed,
+              status: latest.status,
+              currentPart: latest.currentPart,
+              totalParts: latest.totalParts,
+              downloadedBytes: latest.downloadedBytes,
+              totalBytes: latest.totalBytes,
+              speedBytesPerSec: latest.speedBytesPerSec,
+              percent: latest.percent,
+              sha256Verified: latest.sha256Verified,
+              localPath: latest.localPath,
+              error: latest.error,
+            };
+          }
+          saveState(state);
+          return state.hf.downloads.map((d) => ({
+            downloadId: d.downloadId,
+            repoId: d.repoId,
+            quantId: d.quantId,
+            filename: d.filename,
+            transportUsed: d.transportUsed,
+            status: d.status,
+            currentPart: d.currentPart,
+            totalParts: d.totalParts,
+            downloadedBytes: d.downloadedBytes,
+            totalBytes: d.totalBytes,
+            speedBytesPerSec: d.speedBytesPerSec,
+            percent: d.percent,
+            sha256Verified: d.sha256Verified,
+            localPath: d.localPath,
+            error: d.error,
+          }));
+        }
+
         case 'get_hf_download_progress':
           return structuredClone(state.hf.downloadProgress);
 
-        case 'pause_hf_download':
+        case 'pause_hf_download': {
+          const id = (args.downloadId as string | null | undefined) ?? null;
+          const target = id
+            ? state.hf.downloads.find((d) => d.downloadId === id)
+            : state.hf.downloads[state.hf.downloads.length - 1];
+          if (target) {
+            target.status = 'paused';
+            target.speedBytesPerSec = null;
+          }
           state.hf.downloadProgress.status = 'paused';
           saveState(state);
           return structuredClone(state.hf.downloadProgress);
+        }
 
-        case 'cancel_hf_download':
+        case 'cancel_hf_download': {
+          const id = (args.downloadId as string | null | undefined) ?? null;
+          const target = id
+            ? state.hf.downloads.find((d) => d.downloadId === id)
+            : state.hf.downloads[state.hf.downloads.length - 1];
+          if (target) {
+            target.status = 'cancelled';
+            target.speedBytesPerSec = null;
+          }
           state.hf.downloadProgress.status = 'cancelled';
           saveState(state);
           return structuredClone(state.hf.downloadProgress);
+        }
 
         case 'list_local_models':
           return structuredClone(

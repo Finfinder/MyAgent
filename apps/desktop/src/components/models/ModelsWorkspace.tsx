@@ -51,6 +51,7 @@ import {
   type LocalModelRecord,
 } from '@myagent/shared';
 import { ModelDetailPane } from './ModelDetailPane';
+import { isActiveDownload, ModelDownloadsPanel } from './ModelDownloadsPanel';
 import {
   CONTEXT_STOPS,
   DEFAULT_MODEL_FILTERS,
@@ -81,9 +82,22 @@ const SORT_OPTIONS: readonly HfSortOption[] = [
 
 const TRANSPORT_OPTIONS: readonly HfDownloadTransport[] = ['auto', 'http', 'xet'];
 
+export interface FocusModelRequest {
+  repoId: string;
+  quantId: string | null;
+  preferOnDevice?: boolean;
+  nonce: number;
+}
+
 interface ModelsWorkspaceProps {
   telemetry?: HardwareTelemetry | null;
   onNavigateTab?: (tabId: string) => void;
+  downloads?: HfDownloadProgress[];
+  completedDownloadSeq?: number;
+  focusModelRequest?: FocusModelRequest | null;
+  onStartDownload?: (repoId: string, quantId: string) => Promise<HfDownloadProgress | null>;
+  onPauseDownload?: (downloadId: string | null) => Promise<void>;
+  onCancelDownload?: (downloadId: string | null) => Promise<void>;
 }
 
 function isTauriRuntime(): boolean {
@@ -137,7 +151,16 @@ function buildLocalDetailFallback(variants: LocalModelRecord[]): HfModelDetail {
   };
 }
 
-export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspaceProps) {
+export function ModelsWorkspace({
+  telemetry,
+  onNavigateTab,
+  downloads: externalDownloads,
+  completedDownloadSeq = 0,
+  focusModelRequest = null,
+  onStartDownload: externalStartDownload,
+  onPauseDownload: externalPauseDownload,
+  onCancelDownload: externalCancelDownload,
+}: ModelsWorkspaceProps) {
   const { t } = useTranslation(['models', 'nav']);
   void telemetry;
 
@@ -174,7 +197,9 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
   const [selectedQuantId, setSelectedQuantId] = useState<string | null>(null);
   const [discoverLoading, setDiscoverLoading] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [downloadProgress, setDownloadProgress] = useState<HfDownloadProgress | null>(null);
+  const [fallbackDownloads, setFallbackDownloads] = useState<HfDownloadProgress[]>([]);
+  const downloads = externalDownloads ?? fallbackDownloads;
+  const preferredQuantRef = useRef<{ repoId: string; quantId: string } | null>(null);
 
   // On-device local import & context menu
   const [importOpen, setImportOpen] = useState(false);
@@ -236,15 +261,18 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
     let active = true;
     const init = async () => {
       try {
-        const [rawFormats, rawDlSettings, rawProgress] = await Promise.all([
+        const [rawFormats, rawDlSettings] = await Promise.all([
           invoke<HfSupportedFormats>('get_hf_supported_formats'),
           invoke<HfDownloadSettings>('get_hf_download_settings'),
-          invoke<HfDownloadProgress>('get_hf_download_progress'),
         ]);
         if (!active) return;
         setSupportedFormats(HfSupportedFormatsSchema.parse(rawFormats));
         setDownloadSettings(HfDownloadSettingsSchema.parse(rawDlSettings));
-        setDownloadProgress(HfDownloadProgressSchema.parse(rawProgress));
+        if (!externalDownloads) {
+          const rawList = await invoke<HfDownloadProgress[]>('list_hf_downloads');
+          if (!active) return;
+          setFallbackDownloads(rawList.map((item) => HfDownloadProgressSchema.parse(item)));
+        }
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : String(err));
       }
@@ -254,7 +282,7 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
     return () => {
       active = false;
     };
-  }, [refreshSlotsAndConfigs]);
+  }, [refreshSlotsAndConfigs, externalDownloads]);
 
   // Search Hugging Face models whenever filters/sort/format/search change
   const fetchDiscoverModels = useCallback(async () => {
@@ -320,7 +348,18 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
         const raw = await invoke<HfModelDetail>('get_hf_model_detail', { repoId });
         const parsed = HfModelDetailSchema.parse(raw);
         setDetail(parsed);
-        setSelectedQuantId(parsed.defaultQuantId ?? parsed.quantizations[0]?.id ?? null);
+        const preferred = preferredQuantRef.current;
+        if (preferred && preferred.repoId.toLowerCase() === repoId.toLowerCase()) {
+          const matchingQuant = parsed.quantizations.find(
+            (q) => q.id.toLowerCase() === preferred.quantId.toLowerCase(),
+          );
+          preferredQuantRef.current = null;
+          setSelectedQuantId(
+            matchingQuant?.id ?? parsed.defaultQuantId ?? parsed.quantizations[0]?.id ?? null,
+          );
+        } else {
+          setSelectedQuantId(parsed.defaultQuantId ?? parsed.quantizations[0]?.id ?? null);
+        }
       } catch (err) {
         if (fallbackVariants && fallbackVariants.length > 0) {
           const localDet = buildLocalDetailFallback(fallbackVariants);
@@ -363,35 +402,57 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
     }
   }, [hubTab, selectedLocalId, localModels, loadModelDetail]);
 
-  // Poll live download progress while active
+  // Refresh local models & currently open detail whenever a background download completes
   useEffect(() => {
-    if (!isTauriRuntime()) return;
-    if (!downloadProgress || !['downloading', 'verifying'].includes(downloadProgress.status)) {
-      return;
-    }
+    if (!isTauriRuntime() || completedDownloadSeq === 0) return;
     let active = true;
-    const poll = window.setInterval(async () => {
-      try {
-        const next = HfDownloadProgressSchema.parse(
-          await invoke<HfDownloadProgress>('get_hf_download_progress'),
-        );
-        if (!active) return;
-        setDownloadProgress(next);
-        if (next.status === 'completed') {
-          await refreshSlotsAndConfigs();
-          if (next.repoId) {
-            await loadModelDetail(next.repoId);
-          }
-        }
-      } catch {
-        // Non-fatal
+    const syncAfterComplete = async () => {
+      await refreshSlotsAndConfigs();
+      if (!active) return;
+      if (hubTab === 'discover' && selectedRepoId) {
+        await loadModelDetail(selectedRepoId);
       }
-    }, 400);
+    };
+    void syncAfterComplete();
     return () => {
       active = false;
-      window.clearInterval(poll);
     };
-  }, [downloadProgress?.status, refreshSlotsAndConfigs, loadModelDetail]);
+  }, [completedDownloadSeq, refreshSlotsAndConfigs, hubTab, selectedRepoId, loadModelDetail]);
+
+  // Jump directly to a downloading or newly-completed model (from Downloads Panel or Toast)
+  const handleJumpToModel = useCallback(
+    (repoId: string, quantId: string | null, preferOnDevice = false) => {
+      if (quantId) {
+        preferredQuantRef.current = { repoId, quantId };
+      }
+      const localMatches = localModels.filter(
+        (m) => m.repoId.toLowerCase() === repoId.toLowerCase(),
+      );
+      if (preferOnDevice && localMatches.length > 0) {
+        setHubTab('on_device');
+        const exactMatch =
+          (quantId
+            ? localMatches.find((m) => m.quantTag.toLowerCase() === quantId.toLowerCase())
+            : null) ?? localMatches[0]!;
+        setSelectedLocalId(exactMatch.id);
+        void loadModelDetail(repoId, localMatches);
+        return;
+      }
+      setHubTab('discover');
+      setSelectedRepoId(repoId);
+      void loadModelDetail(repoId, localMatches);
+    },
+    [localModels, loadModelDetail],
+  );
+
+  useEffect(() => {
+    if (!focusModelRequest) return;
+    handleJumpToModel(
+      focusModelRequest.repoId,
+      focusModelRequest.quantId,
+      Boolean(focusModelRequest.preferOnDevice),
+    );
+  }, [focusModelRequest, handleJumpToModel]);
 
   // Poll running llama-server slots every 3s
   useEffect(() => {
@@ -632,11 +693,16 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
     if (!isTauriRuntime()) return;
     setError(null);
     try {
-      const prog = HfDownloadProgressSchema.parse(
-        await invoke<HfDownloadProgress>('start_hf_download', { repoId, quantId }),
-      );
-      setDownloadProgress(prog);
-      if (prog.status === 'completed') {
+      const prog = externalStartDownload
+        ? await externalStartDownload(repoId, quantId)
+        : HfDownloadProgressSchema.parse(
+            await invoke<HfDownloadProgress>('start_hf_download', { repoId, quantId }),
+          );
+      if (!externalDownloads) {
+        const rawList = await invoke<HfDownloadProgress[]>('list_hf_downloads');
+        setFallbackDownloads(rawList.map((item) => HfDownloadProgressSchema.parse(item)));
+      }
+      if (prog?.status === 'completed') {
         await refreshSlotsAndConfigs();
         await loadModelDetail(repoId);
       }
@@ -645,25 +711,31 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
     }
   };
 
-  const handlePauseDownload = async () => {
+  const handlePauseDownload = async (downloadId: string | null) => {
     if (!isTauriRuntime()) return;
     try {
-      const prog = HfDownloadProgressSchema.parse(
-        await invoke<HfDownloadProgress>('pause_hf_download'),
-      );
-      setDownloadProgress(prog);
+      if (externalPauseDownload) {
+        await externalPauseDownload(downloadId);
+      } else {
+        await invoke<HfDownloadProgress>('pause_hf_download', { downloadId });
+        const rawList = await invoke<HfDownloadProgress[]>('list_hf_downloads');
+        setFallbackDownloads(rawList.map((item) => HfDownloadProgressSchema.parse(item)));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleCancelDownload = async () => {
+  const handleCancelDownload = async (downloadId: string | null) => {
     if (!isTauriRuntime()) return;
     try {
-      const prog = HfDownloadProgressSchema.parse(
-        await invoke<HfDownloadProgress>('cancel_hf_download'),
-      );
-      setDownloadProgress(prog);
+      if (externalCancelDownload) {
+        await externalCancelDownload(downloadId);
+      } else {
+        await invoke<HfDownloadProgress>('cancel_hf_download', { downloadId });
+        const rawList = await invoke<HfDownloadProgress[]>('list_hf_downloads');
+        setFallbackDownloads(rawList.map((item) => HfDownloadProgressSchema.parse(item)));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -1441,6 +1513,16 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
                               {model.repoName}
                             </span>
                             <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />
+                            {downloads.some(
+                              (d) =>
+                                d.repoId?.toLowerCase() === model.id.toLowerCase() &&
+                                isActiveDownload(d),
+                            ) && (
+                              <span
+                                title={t('models:downloads.status.downloading')}
+                                className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-indigo-500"
+                              />
+                            )}
                             {model.onDevice && (
                               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
                             )}
@@ -1503,11 +1585,11 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
               localMatch={activeLocalForDetail}
               loading={detailLoading}
               selectedQuantId={selectedQuantId}
-              downloadProgress={downloadProgress}
+              downloads={downloads}
               onSelectQuant={setSelectedQuantId}
               onStartDownload={(repoId, quantId) => void handleStartDownload(repoId, quantId)}
-              onPauseDownload={() => void handlePauseDownload()}
-              onCancelDownload={() => void handleCancelDownload()}
+              onPauseDownload={(downloadId) => void handlePauseDownload(downloadId)}
+              onCancelDownload={(downloadId) => void handleCancelDownload(downloadId)}
               onOpenRunSettings={openRunSettingsForQuant}
               onTogglePin={(id, pinned) => void handleTogglePin(id, pinned)}
               onRevealInExplorer={(path) => void handleRevealInExplorer(path)}
@@ -1517,7 +1599,16 @@ export function ModelsWorkspace({ telemetry, onNavigateTab }: ModelsWorkspacePro
         </div>
       </section>
 
-      {/* 2. Active llama-server Slots & Live Telemetry (Below Model Hub) */}
+      {/* 2. Active Model Downloads Panel (visible ONLY while any model is actively downloading/paused) */}
+      <ModelDownloadsPanel
+        downloads={downloads}
+        onSelectModel={(repoId, quantId) => handleJumpToModel(repoId, quantId, false)}
+        onPauseDownload={(downloadId) => void handlePauseDownload(downloadId)}
+        onResumeDownload={(repoId, quantId) => void handleStartDownload(repoId, quantId)}
+        onCancelDownload={(downloadId) => void handleCancelDownload(downloadId)}
+      />
+
+      {/* 3. Active llama-server Slots & Live Telemetry (Below Model Hub & Downloads) */}
       <section
         data-testid="llama-slots-panel"
         className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-950/70"

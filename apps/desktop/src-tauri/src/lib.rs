@@ -834,13 +834,24 @@ fn get_hf_download_progress(state: State<'_, AppState>) -> HfDownloadProgress {
 }
 
 #[tauri::command]
-fn pause_hf_download(state: State<'_, AppState>) -> HfDownloadProgress {
-    state.hf_hub.pause_download()
+fn list_hf_downloads(state: State<'_, AppState>) -> Vec<HfDownloadProgress> {
+    state.hf_hub.list_downloads()
 }
 
 #[tauri::command]
-fn cancel_hf_download(state: State<'_, AppState>) -> HfDownloadProgress {
-    state.hf_hub.cancel_download()
+fn pause_hf_download(
+    state: State<'_, AppState>,
+    download_id: Option<String>,
+) -> HfDownloadProgress {
+    state.hf_hub.pause_download(download_id.as_deref())
+}
+
+#[tauri::command]
+fn cancel_hf_download(
+    state: State<'_, AppState>,
+    download_id: Option<String>,
+) -> HfDownloadProgress {
+    state.hf_hub.cancel_download(download_id.as_deref())
 }
 
 #[tauri::command]
@@ -1081,6 +1092,7 @@ pub fn run() {
             estimate_model_vram,
             start_hf_download,
             get_hf_download_progress,
+            list_hf_downloads,
             pause_hf_download,
             cancel_hf_download,
             list_local_models,

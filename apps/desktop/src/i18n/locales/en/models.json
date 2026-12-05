@@ -128,6 +128,25 @@
       "too_large": "Too Large"
     }
   },
+  "downloads": {
+    "title": "Model Downloads",
+    "inProgressBadge": "{{count}} in progress",
+    "overallProgress": "Overall progress",
+    "jumpToModel": "Jump to model card",
+    "status": {
+      "downloading": "Downloading",
+      "verifying": "Verifying SHA-256...",
+      "paused": "Paused"
+    },
+    "toast": {
+      "completedTitle": "Model ready to use",
+      "completedBody": "Model {{name}} has been downloaded and is ready to use.",
+      "failedTitle": "Model download failed",
+      "failedBody": "Failed to download {{name}}: {{error}}",
+      "openModel": "View model",
+      "dismiss": "Dismiss notification"
+    }
+  },
   "runSettings": {
     "eyebrow": "RUN SETTINGS",
     "closeLabel": "Close run settings",

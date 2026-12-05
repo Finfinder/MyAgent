@@ -20,7 +20,6 @@ import {
   PinOff,
   Play,
   Scale,
-  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -46,11 +45,11 @@ interface ModelDetailPaneProps {
   localMatch: LocalModelRecord | null;
   loading: boolean;
   selectedQuantId: string | null;
-  downloadProgress: HfDownloadProgress | null;
+  downloads: HfDownloadProgress[];
   onSelectQuant: (quantId: string) => void;
   onStartDownload: (repoId: string, quantId: string) => void;
-  onPauseDownload: () => void;
-  onCancelDownload: () => void;
+  onPauseDownload: (downloadId: string | null) => void;
+  onCancelDownload: (downloadId: string | null) => void;
   onOpenRunSettings: (detail: HfModelDetail, quant: HfQuantizationOption) => void;
   onTogglePin: (localId: string, pinned: boolean) => void;
   onRevealInExplorer: (path: string) => void;
@@ -165,7 +164,7 @@ export function ModelDetailPane({
   localMatch,
   loading,
   selectedQuantId,
-  downloadProgress,
+  downloads,
   onSelectQuant,
   onStartDownload,
   onPauseDownload,
@@ -225,11 +224,16 @@ export function ModelDetailPane({
     null;
 
   const activeFit = activeQuant ? fitStatusTone(activeQuant.fitStatus) : null;
+  const activeQuantDownload = activeQuant
+    ? (downloads.find(
+        (d) =>
+          d.repoId?.toLowerCase() === summary.id.toLowerCase() &&
+          d.quantId?.toLowerCase() === activeQuant.id.toLowerCase(),
+      ) ?? null)
+    : null;
   const isThisQuantDownloading =
-    downloadProgress !== null &&
-    downloadProgress.repoId === summary.id &&
-    downloadProgress.quantId === activeQuant?.id &&
-    ['downloading', 'verifying', 'paused'].includes(downloadProgress.status);
+    activeQuantDownload !== null &&
+    ['downloading', 'verifying', 'paused'].includes(activeQuantDownload.status);
 
   const handleCopyRepoId = async () => {
     try {
@@ -494,20 +498,24 @@ export function ModelDetailPane({
                   <Play className="h-4 w-4 fill-current" />
                   {t('hub.runButton')}
                 </button>
-              ) : isThisQuantDownloading && downloadProgress?.status === 'downloading' ? (
+              ) : isThisQuantDownloading &&
+                (activeQuantDownload?.status === 'downloading' ||
+                  activeQuantDownload?.status === 'verifying') ? (
                 <div className="flex items-center gap-1.5">
+                  {activeQuantDownload.status === 'downloading' && (
+                    <button
+                      type="button"
+                      onClick={() => onPauseDownload(activeQuantDownload.downloadId)}
+                      data-testid="detail-pause-btn"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                    >
+                      <Pause className="h-3.5 w-3.5" />
+                      {t('hub.pauseButton')}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={onPauseDownload}
-                    data-testid="detail-pause-btn"
-                    className="inline-flex items-center gap-1.5 rounded-full border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                  >
-                    <Pause className="h-3.5 w-3.5" />
-                    {t('hub.pauseButton')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onCancelDownload}
+                    onClick={() => onCancelDownload(activeQuantDownload.downloadId)}
                     aria-label={t('hub.cancelButton')}
                     className="rounded-full border border-rose-500/40 bg-rose-500/10 p-2 text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
                   >
@@ -522,7 +530,7 @@ export function ModelDetailPane({
                   className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-5 py-2 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-indigo-500"
                 >
                   <Download className="h-4 w-4" />
-                  {isThisQuantDownloading && downloadProgress?.status === 'paused'
+                  {isThisQuantDownloading && activeQuantDownload?.status === 'paused'
                     ? t('hub.resumeButton')
                     : t('hub.downloadButton')}
                 </button>
@@ -535,86 +543,15 @@ export function ModelDetailPane({
           </div>
         )}
 
-        {/* Live Resumable Download Progress Banner */}
-        {downloadProgress &&
-          downloadProgress.repoId === summary.id &&
-          ['downloading', 'verifying', 'paused', 'completed', 'error'].includes(
-            downloadProgress.status,
-          ) && (
-            <div
-              data-testid="hf-download-progress"
-              className="space-y-2 rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 font-medium text-zinc-800 dark:text-zinc-100">
-                  {downloadProgress.status === 'verifying' ? (
-                    <span>{t('hub.verifyingSha')}</span>
-                  ) : downloadProgress.status === 'paused' ? (
-                    <span className="text-amber-600 dark:text-amber-300">
-                      {t('hub.downloadPaused')}
-                    </span>
-                  ) : downloadProgress.status === 'completed' ? (
-                    <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-300">
-                      <ShieldCheck className="h-3.5 w-3.5" />
-                      {t('hub.downloadCompleted')}
-                    </span>
-                  ) : downloadProgress.status === 'error' ? (
-                    <span className="text-rose-600 dark:text-rose-300">
-                      {downloadProgress.error}
-                    </span>
-                  ) : (
-                    <span className="truncate font-mono">{downloadProgress.filename}</span>
-                  )}
-                  {downloadProgress.totalParts > 1 && (
-                    <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
-                      {t('hub.partProgress', {
-                        current: downloadProgress.currentPart,
-                        total: downloadProgress.totalParts,
-                      })}
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2 font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
-                  <span>
-                    {formatBytes(downloadProgress.downloadedBytes)}
-                    {downloadProgress.totalBytes
-                      ? ` / ${formatBytes(downloadProgress.totalBytes)}`
-                      : ''}
-                  </span>
-                  {downloadProgress.speedBytesPerSec && downloadProgress.speedBytesPerSec > 0 && (
-                    <span>
-                      {t('binary.progress.speed', {
-                        speed: (downloadProgress.speedBytesPerSec / (1024 * 1024)).toFixed(1),
-                      })}
-                    </span>
-                  )}
-                  <span className="font-semibold">{downloadProgress.percent.toFixed(1)}%</span>
-                </div>
-              </div>
-
-              <div
-                role="progressbar"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(downloadProgress.percent)}
-                className="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800"
-              >
-                <div
-                  className={`h-full transition-all duration-300 ${
-                    downloadProgress.status === 'error'
-                      ? 'bg-rose-500'
-                      : downloadProgress.status === 'completed'
-                        ? 'bg-emerald-500'
-                        : downloadProgress.status === 'paused'
-                          ? 'bg-amber-500'
-                          : 'bg-indigo-500'
-                  }`}
-                  style={{ width: `${Math.min(100, Math.max(2, downloadProgress.percent))}%` }}
-                />
-              </div>
-            </div>
-          )}
+        {/* Compact inline error notice only if this specific quantization failed */}
+        {activeQuantDownload?.status === 'error' && activeQuantDownload.error && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-500/30 bg-rose-500/5 px-3 py-2 text-xs text-rose-600 dark:text-rose-300"
+          >
+            {activeQuantDownload.error}
+          </div>
+        )}
       </div>
 
       {/* Metadata Stats Pills */}

@@ -128,6 +128,25 @@
       "too_large": "Za duży dla pamięci"
     }
   },
+  "downloads": {
+    "title": "Pobieranie modeli",
+    "inProgressBadge": "{{count}} w toku",
+    "overallProgress": "Ogólny postęp",
+    "jumpToModel": "Przejdź do karty modelu",
+    "status": {
+      "downloading": "Pobieranie",
+      "verifying": "Weryfikacja SHA-256...",
+      "paused": "Wstrzymano"
+    },
+    "toast": {
+      "completedTitle": "Model gotowy do użycia",
+      "completedBody": "Model {{name}} został pobrany i jest gotowy do użycia.",
+      "failedTitle": "Błąd pobierania modelu",
+      "failedBody": "Nie udało się pobrać {{name}}: {{error}}",
+      "openModel": "Pokaż model",
+      "dismiss": "Zamknij powiadomienie"
+    }
+  },
   "runSettings": {
     "eyebrow": "USTAWIENIA URUCHOMIENIA",
     "closeLabel": "Zamknij ustawienia uruchomienia",

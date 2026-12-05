@@ -106,13 +106,36 @@ test.describe('Models Hub, HF Downloader, Run Settings & llama-server Supervisor
     );
     await quantMenu.getByTestId('quant-option-UD-Q4_K_M').click();
 
-    await page.getByTestId('detail-download-btn').click();
-    await expect(page.getByTestId('hf-download-progress')).toContainText('100.0%');
-    await expect(page.getByTestId('detail-run-btn')).toBeVisible();
+    // Downloads panel MUST be hidden when no downloads are active
+    await expect(page.getByTestId('model-downloads-panel')).toHaveCount(0);
 
-    // Also download Text-to-Image model to verify routing to Images tab later
+    // Start concurrent downloads of TWO models (Qwen4 + MiniMax Image) to verify:
+    // - dedicated Downloads Panel appears between Hub & Slots with overall progress
+    // - jumping to a downloading model from the panel works
+    // - panel hides automatically on completion & floating toast notifies user
+    await page.getByTestId('detail-download-btn').click();
+    const downloadsPanel = page.getByTestId('model-downloads-panel');
+    await expect(downloadsPanel).toBeVisible();
+    await expect(downloadsPanel.getByTestId('downloads-active-count')).toContainText('1 w toku');
+    await expect(downloadsPanel.getByTestId('download-item-Qwen4-35B-A3B-GGUF')).toBeVisible();
+
+    // Switch to MiniMax Image model while Qwen4 is downloading & start a second concurrent download
     await page.getByTestId('discover-item-MiniMax-H3-Image-GGUF').click();
     await page.getByTestId('detail-download-btn').click();
+    await expect(downloadsPanel.getByTestId('downloads-active-count')).toContainText('2 w toku');
+    await expect(downloadsPanel.getByTestId('downloads-overall-progress')).toBeVisible();
+    await expect(downloadsPanel.getByTestId('download-item-MiniMax-H3-Image-GGUF')).toBeVisible();
+
+    // Jump back to Qwen4 directly from the Downloads Panel
+    await downloadsPanel.getByTestId('download-jump-Qwen4-35B-A3B-GGUF').click();
+    await expect(page.getByTestId('detail-repo-name')).toHaveText('Qwen4-35B-A3B-GGUF');
+
+    // Wait for both downloads to finish -> panel disappears, completion toast appears, Run button ready
+    await expect(page.getByTestId('model-downloads-panel')).toHaveCount(0, { timeout: 5000 });
+    const toastContainer = page.getByTestId('download-toast-container');
+    await expect(toastContainer).toBeVisible();
+    await expect(toastContainer).toContainText('Model gotowy do użycia');
+    await expect(toastContainer).toContainText('został pobrany i jest gotowy do użycia.');
     await expect(page.getByTestId('detail-run-btn')).toBeVisible();
 
     // 6. Switch to On Device tab: Pin/Unpin, Reveal in Explorer menu

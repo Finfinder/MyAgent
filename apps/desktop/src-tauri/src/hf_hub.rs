@@ -1422,11 +1422,15 @@ pub fn parse_quantizations_from_tree(
 // HfHubManager — Stateful Service for Search, Downloads, Vault Token & Local DB
 // -----------------------------------------------------------------------------
 
+struct DownloadJobEntry {
+    progress: HfDownloadProgress,
+    control: Arc<AtomicU8>,
+}
+
 pub struct HfHubManager {
     default_models_dir: PathBuf,
     client: Arc<dyn HfApiClient>,
-    progress: Arc<Mutex<HfDownloadProgress>>,
-    control: Arc<AtomicU8>,
+    downloads: Arc<Mutex<Vec<DownloadJobEntry>>>,
 }
 
 impl HfHubManager {
@@ -1434,8 +1438,7 @@ impl HfHubManager {
         Self {
             default_models_dir: data_dir.join("models"),
             client: Arc::new(LiveHfApiClient),
-            progress: Arc::new(Mutex::new(HfDownloadProgress::default())),
-            control: Arc::new(AtomicU8::new(CTRL_RUNNING)),
+            downloads: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -1444,8 +1447,7 @@ impl HfHubManager {
         Self {
             default_models_dir: data_dir.join("models"),
             client,
-            progress: Arc::new(Mutex::new(HfDownloadProgress::default())),
-            control: Arc::new(AtomicU8::new(CTRL_RUNNING)),
+            downloads: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -2006,23 +2008,86 @@ impl HfHubManager {
     }
 
     // -------------------------------------------------------------------------
-    // Resumable Multi-Part Downloader with SHA-256 Verification
+    // Resumable Multi-Part Concurrent Downloader with SHA-256 Verification
     // -------------------------------------------------------------------------
 
-    pub fn get_download_progress(&self) -> HfDownloadProgress {
-        self.progress
+    fn update_job_progress(&self, download_id: &str, update: impl FnOnce(&mut HfDownloadProgress)) {
+        if let Ok(mut list) = self.downloads.lock() {
+            if let Some(entry) = list
+                .iter_mut()
+                .find(|e| e.progress.download_id.as_deref() == Some(download_id))
+            {
+                update(&mut entry.progress);
+            }
+        }
+    }
+
+    pub fn list_downloads(&self) -> Vec<HfDownloadProgress> {
+        self.downloads
             .lock()
-            .map(|g| g.clone())
+            .map(|list| list.iter().map(|e| e.progress.clone()).collect())
             .unwrap_or_default()
     }
 
-    pub fn pause_download(&self) -> HfDownloadProgress {
-        self.control.store(CTRL_PAUSE, Ordering::SeqCst);
+    pub fn get_download_progress(&self) -> HfDownloadProgress {
+        self.downloads
+            .lock()
+            .ok()
+            .and_then(|list| {
+                list.iter()
+                    .rev()
+                    .find(|e| {
+                        matches!(
+                            e.progress.status.as_str(),
+                            "downloading" | "verifying" | "paused"
+                        )
+                    })
+                    .or_else(|| list.last())
+                    .map(|e| e.progress.clone())
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn pause_download(&self, download_id: Option<&str>) -> HfDownloadProgress {
+        if let Ok(list) = self.downloads.lock() {
+            let target = match download_id {
+                Some(id) => list
+                    .iter()
+                    .find(|e| e.progress.download_id.as_deref() == Some(id)),
+                None => list.iter().rev().find(|e| {
+                    matches!(e.progress.status.as_str(), "downloading" | "verifying")
+                }),
+            };
+            if let Some(entry) = target {
+                entry.control.store(CTRL_PAUSE, Ordering::SeqCst);
+                return entry.progress.clone();
+            }
+        }
         self.get_download_progress()
     }
 
-    pub fn cancel_download(&self) -> HfDownloadProgress {
-        self.control.store(CTRL_CANCEL, Ordering::SeqCst);
+    pub fn cancel_download(&self, download_id: Option<&str>) -> HfDownloadProgress {
+        if let Ok(mut list) = self.downloads.lock() {
+            let target = match download_id {
+                Some(id) => list
+                    .iter_mut()
+                    .find(|e| e.progress.download_id.as_deref() == Some(id)),
+                None => list.iter_mut().rev().find(|e| {
+                    matches!(
+                        e.progress.status.as_str(),
+                        "downloading" | "verifying" | "paused"
+                    )
+                }),
+            };
+            if let Some(entry) = target {
+                entry.control.store(CTRL_CANCEL, Ordering::SeqCst);
+                if entry.progress.status == "paused" {
+                    entry.progress.status = "cancelled".to_string();
+                    entry.progress.speed_bytes_per_sec = None;
+                }
+                return entry.progress.clone();
+            }
+        }
         self.get_download_progress()
     }
 
@@ -2036,18 +2101,6 @@ impl HfHubManager {
         quant_id: String,
     ) -> Result<HfDownloadProgress, HfHubError> {
         validate_repo_id(&repo_id)?;
-        {
-            let guard = self
-                .progress
-                .lock()
-                .map_err(|e| HfHubError::Download(e.to_string()))?;
-            if matches!(guard.status.as_str(), "downloading" | "verifying") {
-                return Err(HfHubError::Download(
-                    "another model download is already in progress".to_string(),
-                ));
-            }
-        }
-
         let settings = {
             let conn = db_conn
                 .lock()
@@ -2056,7 +2109,7 @@ impl HfHubManager {
         };
 
         let download_id = Uuid::new_v4().to_string();
-        self.control.store(CTRL_RUNNING, Ordering::SeqCst);
+        let control = Arc::new(AtomicU8::new(CTRL_RUNNING));
 
         let initial = HfDownloadProgress {
             download_id: Some(download_id.clone()),
@@ -2075,27 +2128,67 @@ impl HfHubManager {
             local_path: None,
             error: None,
         };
-        if let Ok(mut guard) = self.progress.lock() {
-            *guard = initial.clone();
+
+        {
+            let mut list = self
+                .downloads
+                .lock()
+                .map_err(|e| HfHubError::Download(e.to_string()))?;
+            if let Some(existing) = list.iter().find(|e| {
+                e.progress
+                    .repo_id
+                    .as_deref()
+                    .is_some_and(|r| r.eq_ignore_ascii_case(&repo_id))
+                    && e.progress
+                        .quant_id
+                        .as_deref()
+                        .is_some_and(|q| q.eq_ignore_ascii_case(&quant_id))
+                    && matches!(e.progress.status.as_str(), "downloading" | "verifying")
+            }) {
+                return Ok(existing.progress.clone());
+            }
+            // Replace any previous finished/paused/cancelled/errored entry for the same model+quant
+            list.retain(|e| {
+                !(e.progress
+                    .repo_id
+                    .as_deref()
+                    .is_some_and(|r| r.eq_ignore_ascii_case(&repo_id))
+                    && e.progress
+                        .quant_id
+                        .as_deref()
+                        .is_some_and(|q| q.eq_ignore_ascii_case(&quant_id)))
+            });
+            list.push(DownloadJobEntry {
+                progress: initial.clone(),
+                control: Arc::clone(&control),
+            });
         }
 
         let manager = Arc::clone(self);
+        let thread_download_id = download_id.clone();
         std::thread::spawn(move || {
             let res = manager.run_download_job(
                 &db_conn,
                 &vault,
                 &telemetry,
                 vram_limit_gb,
-                &download_id,
+                &thread_download_id,
+                &control,
                 &repo_id,
                 &quant_id,
                 &settings,
             );
             if let Err(err) = res {
-                if let Ok(mut guard) = manager.progress.lock() {
-                    guard.status = "error".to_string();
-                    guard.speed_bytes_per_sec = None;
-                    guard.error = Some(err.to_string());
+                let is_user_stop = matches!(
+                    &err,
+                    HfHubError::Download(msg) if msg == "paused" || msg == "cancelled"
+                );
+                if !is_user_stop {
+                    manager.update_job_progress(&thread_download_id, |p| {
+                        p.status = "error".to_string();
+                        p.speed_bytes_per_sec = None;
+                        p.error = Some(err.to_string());
+                    });
                 }
             }
         });
@@ -2111,10 +2204,39 @@ impl HfHubManager {
         telemetry: &HardwareTelemetry,
         vram_limit_gb: Option<f64>,
         download_id: &str,
+        control: &Arc<AtomicU8>,
         repo_id: &str,
         quant_id: &str,
         settings: &HfDownloadSettings,
     ) -> Result<LocalModelRecord, HfHubError> {
+        // Ensure a tracking entry exists (supports direct invocation in unit tests)
+        if let Ok(mut list) = self.downloads.lock() {
+            if !list
+                .iter()
+                .any(|e| e.progress.download_id.as_deref() == Some(download_id))
+            {
+                list.push(DownloadJobEntry {
+                    progress: HfDownloadProgress {
+                        download_id: Some(download_id.to_string()),
+                        repo_id: Some(repo_id.to_string()),
+                        quant_id: Some(quant_id.to_string()),
+                        filename: None,
+                        transport_used: settings.transport.clone(),
+                        status: "downloading".to_string(),
+                        current_part: 1,
+                        total_parts: 1,
+                        downloaded_bytes: 0,
+                        total_bytes: None,
+                        speed_bytes_per_sec: None,
+                        percent: 0.0,
+                        sha256_verified: false,
+                        local_path: None,
+                        error: None,
+                    },
+                    control: Arc::clone(control),
+                });
+            }
+        }
         let detail = self.get_model_detail_shared(
             db_conn,
             vault,
@@ -2195,6 +2317,19 @@ impl HfHubManager {
             .map(|f| size_by_file.get(f).copied().unwrap_or(0))
             .sum();
 
+        self.update_job_progress(download_id, |p| {
+            p.total_parts = total_parts;
+            if combined_total_bytes > 0 {
+                p.total_bytes = Some(combined_total_bytes);
+            }
+            p.filename = all_files.first().and_then(|f| {
+                Path::new(f)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(ToString::to_string)
+            });
+        });
+
         {
             let conn = db_conn
                 .lock()
@@ -2268,7 +2403,8 @@ impl HfHubManager {
             }
 
             let part_num = (idx + 1) as u32;
-            let progress_arc = Arc::clone(&self.progress);
+            let downloads_arc = Arc::clone(&self.downloads);
+            let download_id_owned = download_id.to_string();
             let filename_owned = leaf_name.to_string();
             let base_done = completed_before_bytes;
             let total_opt = if combined_total_bytes > 0 {
@@ -2277,13 +2413,20 @@ impl HfHubManager {
                 None
             };
 
+            self.update_job_progress(download_id, |p| {
+                p.status = "downloading".to_string();
+                p.filename = Some(filename_owned.clone());
+                p.current_part = part_num;
+                p.total_parts = total_parts;
+            });
+
             let outcome = self.client.download_file_resumable(
                 repo_id,
                 rel_filename,
                 &part_path,
                 &settings.transport,
                 token_str,
-                &self.control,
+                control,
                 &|part_done, part_total, speed| {
                     let agg_done = base_done.saturating_add(part_done);
                     let agg_total = total_opt.or_else(|| part_total.map(|t| base_done + t));
@@ -2291,14 +2434,20 @@ impl HfHubManager {
                         .filter(|t| *t > 0)
                         .map(|t| ((agg_done as f64 / t as f64) * 100.0).clamp(0.0, 99.5))
                         .unwrap_or(0.0);
-                    if let Ok(mut guard) = progress_arc.lock() {
-                        guard.filename = Some(filename_owned.clone());
-                        guard.current_part = part_num;
-                        guard.total_parts = total_parts;
-                        guard.downloaded_bytes = agg_done;
-                        guard.total_bytes = agg_total;
-                        guard.speed_bytes_per_sec = speed;
-                        guard.percent = (pct * 10.0).round() / 10.0;
+                    if let Ok(mut list) = downloads_arc.lock() {
+                        if let Some(entry) = list
+                            .iter_mut()
+                            .find(|e| e.progress.download_id.as_deref() == Some(&download_id_owned))
+                        {
+                            entry.progress.status = "downloading".to_string();
+                            entry.progress.filename = Some(filename_owned.clone());
+                            entry.progress.current_part = part_num;
+                            entry.progress.total_parts = total_parts;
+                            entry.progress.downloaded_bytes = agg_done;
+                            entry.progress.total_bytes = agg_total;
+                            entry.progress.speed_bytes_per_sec = speed;
+                            entry.progress.percent = (pct * 10.0).round() / 10.0;
+                        }
                     }
                 },
             )?;
@@ -2306,11 +2455,11 @@ impl HfHubManager {
             match outcome {
                 DownloadOutcome::Paused { downloaded_bytes } => {
                     let agg_done = completed_before_bytes.saturating_add(downloaded_bytes);
-                    if let Ok(mut guard) = self.progress.lock() {
-                        guard.status = "paused".to_string();
-                        guard.downloaded_bytes = agg_done;
-                        guard.speed_bytes_per_sec = None;
-                    }
+                    self.update_job_progress(download_id, |p| {
+                        p.status = "paused".to_string();
+                        p.downloaded_bytes = agg_done;
+                        p.speed_bytes_per_sec = None;
+                    });
                     if let Ok(conn) = db_conn.lock() {
                         let _ = conn.execute(
                             "UPDATE hf_download_tasks SET status = 'paused', current_part = ?1, downloaded_bytes = ?2, updated_at = datetime('now') WHERE id = ?3",
@@ -2320,10 +2469,10 @@ impl HfHubManager {
                     return Err(HfHubError::Download("paused".to_string()));
                 }
                 DownloadOutcome::Cancelled => {
-                    if let Ok(mut guard) = self.progress.lock() {
-                        guard.status = "cancelled".to_string();
-                        guard.speed_bytes_per_sec = None;
-                    }
+                    self.update_job_progress(download_id, |p| {
+                        p.status = "cancelled".to_string();
+                        p.speed_bytes_per_sec = None;
+                    });
                     if let Ok(conn) = db_conn.lock() {
                         let _ = conn.execute(
                             "UPDATE hf_download_tasks SET status = 'cancelled', updated_at = datetime('now') WHERE id = ?1",
@@ -2336,10 +2485,10 @@ impl HfHubManager {
                     sha256,
                     total_bytes,
                 } => {
-                    if let Ok(mut guard) = self.progress.lock() {
-                        guard.status = "verifying".to_string();
-                        guard.speed_bytes_per_sec = None;
-                    }
+                    self.update_job_progress(download_id, |p| {
+                        p.status = "verifying".to_string();
+                        p.speed_bytes_per_sec = None;
+                    });
                     if let Some(ref exp) = expected_sha {
                         if !exp.eq_ignore_ascii_case(&sha256) {
                             let _ = fs::remove_file(&part_path);
@@ -2400,16 +2549,16 @@ impl HfHubManager {
             rec
         };
 
-        if let Ok(mut guard) = self.progress.lock() {
-            guard.status = "completed".to_string();
-            guard.percent = 100.0;
-            guard.downloaded_bytes = completed_before_bytes;
-            guard.total_bytes = Some(completed_before_bytes);
-            guard.speed_bytes_per_sec = None;
-            guard.sha256_verified = verified_all;
-            guard.local_path = Some(primary_path);
-            guard.error = None;
-        }
+        self.update_job_progress(download_id, |p| {
+            p.status = "completed".to_string();
+            p.percent = 100.0;
+            p.downloaded_bytes = completed_before_bytes;
+            p.total_bytes = Some(completed_before_bytes);
+            p.speed_bytes_per_sec = None;
+            p.sha256_verified = verified_all;
+            p.local_path = Some(primary_path);
+            p.error = None;
+        });
 
         Ok(record)
     }
@@ -3708,18 +3857,21 @@ mod tests {
             let guard = db_conn.lock().unwrap();
             manager.get_download_settings(&guard).unwrap()
         };
+        let control = Arc::new(AtomicU8::new(CTRL_RUNNING));
         let paused_err = manager.run_download_job(
             &db_conn,
             &vault,
             &telemetry,
             None,
             "dl-1",
+            &control,
             "unsloth/Qwen3-30B-A3B-GGUF",
             "UD-Q4_K_M",
             &settings,
         );
         assert!(paused_err.is_err());
         assert_eq!(manager.get_download_progress().status, "paused");
+        assert_eq!(manager.list_downloads().len(), 1);
 
         // 4. Resume completes both split parts, verifies SHA-256, and registers in local_models
         let local = manager
@@ -3729,6 +3881,7 @@ mod tests {
                 &telemetry,
                 None,
                 "dl-1",
+                &control,
                 "unsloth/Qwen3-30B-A3B-GGUF",
                 "UD-Q4_K_M",
                 &settings,
@@ -3839,5 +3992,52 @@ mod tests {
         assert!(rescanned.iter().find(|m| m.quant_tag == "UD-Q4_K_M").unwrap().is_pinned);
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn tracks_multiple_downloads_and_cancels_paused_entry_by_id() {
+        let temp_dir = std::env::temp_dir().join(format!("myagent_hf_multi_dl_{}", Uuid::new_v4()));
+        let manager = HfHubManager::new(&temp_dir);
+        {
+            let mut list = manager.downloads.lock().unwrap();
+            list.push(DownloadJobEntry {
+                progress: HfDownloadProgress {
+                    download_id: Some("dl-a".to_string()),
+                    repo_id: Some("unsloth/ModelA-GGUF".to_string()),
+                    quant_id: Some("Q4_K_M".to_string()),
+                    status: "downloading".to_string(),
+                    percent: 25.0,
+                    ..HfDownloadProgress::default()
+                },
+                control: Arc::new(AtomicU8::new(CTRL_RUNNING)),
+            });
+            list.push(DownloadJobEntry {
+                progress: HfDownloadProgress {
+                    download_id: Some("dl-b".to_string()),
+                    repo_id: Some("unsloth/ModelB-GGUF".to_string()),
+                    quant_id: Some("Q8_0".to_string()),
+                    status: "paused".to_string(),
+                    percent: 60.0,
+                    ..HfDownloadProgress::default()
+                },
+                control: Arc::new(AtomicU8::new(CTRL_PAUSE)),
+            });
+        }
+
+        assert_eq!(manager.list_downloads().len(), 2);
+
+        // Pausing dl-a only signals dl-a's control atomic
+        let _ = manager.pause_download(Some("dl-a"));
+        {
+            let list = manager.downloads.lock().unwrap();
+            assert_eq!(list[0].control.load(Ordering::SeqCst), CTRL_PAUSE);
+        }
+
+        // Cancelling already-paused dl-b immediately marks it cancelled
+        let cancelled = manager.cancel_download(Some("dl-b"));
+        assert_eq!(cancelled.status, "cancelled");
+        let after = manager.list_downloads();
+        assert_eq!(after[0].status, "downloading");
+        assert_eq!(after[1].status, "cancelled");
     }
 }
