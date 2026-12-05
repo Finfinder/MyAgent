@@ -866,3 +866,146 @@ export const HfDownloadSettingsSchema = z.object({
   modelsDir: z.string().min(1),
 });
 export type HfDownloadSettings = z.infer<typeof HfDownloadSettingsSchema>;
+
+// ---------------------------------------------------------------------------
+// Phase 4: Multi-threaded Chats, Branching, Split View Arena & Attachments (#16)
+// ---------------------------------------------------------------------------
+
+export const ChatExecutionModeSchema = z.enum(['sandbox', 'system']);
+export type ChatExecutionMode = z.infer<typeof ChatExecutionModeSchema>;
+
+export const ChatMessageRoleSchema = z.enum(['system', 'user', 'assistant', 'tool']);
+export type ChatMessageRole = z.infer<typeof ChatMessageRoleSchema>;
+
+export const ChatArenaSideSchema = z.enum(['primary', 'secondary']);
+export type ChatArenaSide = z.infer<typeof ChatArenaSideSchema>;
+
+export const ChatMessageStatusSchema = z.enum(['streaming', 'completed', 'stopped', 'error']);
+export type ChatMessageStatus = z.infer<typeof ChatMessageStatusSchema>;
+
+export const ChatToolCallStatusSchema = z.enum(['pending', 'running', 'completed', 'error']);
+export type ChatToolCallStatus = z.infer<typeof ChatToolCallStatusSchema>;
+
+export const ChatToolCallSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  argumentsJson: z.string(),
+  result: z.string().nullable(),
+  status: ChatToolCallStatusSchema,
+  durationMs: z.number().int().nonnegative().nullable(),
+});
+export type ChatToolCall = z.infer<typeof ChatToolCallSchema>;
+
+export const ChatAttachmentKindSchema = z.enum(['image', 'code', 'text', 'pdf']);
+export type ChatAttachmentKind = z.infer<typeof ChatAttachmentKindSchema>;
+
+export const ChatAttachmentSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  mimeType: z.string().min(1),
+  kind: ChatAttachmentKindSchema,
+  sizeBytes: z.number().int().nonnegative(),
+  dataUrl: z.string().nullable(),
+  textContent: z.string().nullable(),
+  language: z.string().nullable(),
+  lineCount: z.number().int().nonnegative().nullable(),
+});
+export type ChatAttachment = z.infer<typeof ChatAttachmentSchema>;
+
+export const ChatFolderSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1).max(80),
+  color: z.string().min(1).max(32),
+  sortOrder: z.number().int(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ChatFolder = z.infer<typeof ChatFolderSchema>;
+
+export const ChatConversationSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1).max(200),
+  folderId: z.string().nullable(),
+  isPinned: z.boolean(),
+  modelConfigId: z.string().nullable(),
+  secondaryModelConfigId: z.string().nullable(),
+  splitViewEnabled: z.boolean(),
+  executionMode: ChatExecutionModeSchema,
+  systemPrompt: z.string().nullable(),
+  activeLeafMessageId: z.string().nullable(),
+  messageCount: z.number().int().nonnegative(),
+  lastMessagePreview: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ChatConversation = z.infer<typeof ChatConversationSchema>;
+
+export const ChatMessageSchema = z.object({
+  id: z.string().min(1),
+  conversationId: z.string().min(1),
+  parentId: z.string().nullable(),
+  role: ChatMessageRoleSchema,
+  content: z.string(),
+  reasoningContent: z.string().nullable(),
+  toolCalls: z.array(ChatToolCallSchema),
+  attachments: z.array(ChatAttachmentSchema),
+  modelName: z.string().nullable(),
+  arenaSide: ChatArenaSideSchema,
+  promptTokens: z.number().int().nonnegative().nullable(),
+  completionTokens: z.number().int().nonnegative().nullable(),
+  tokensPerSec: z.number().nonnegative().nullable(),
+  status: ChatMessageStatusSchema,
+  errorMessage: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type ChatMessage = z.infer<typeof ChatMessageSchema>;
+
+export const ChatConversationDetailSchema = z.object({
+  conversation: ChatConversationSchema,
+  messages: z.array(ChatMessageSchema),
+});
+export type ChatConversationDetail = z.infer<typeof ChatConversationDetailSchema>;
+
+export const ChatSearchHitSchema = z.object({
+  conversationId: z.string().min(1),
+  conversationTitle: z.string(),
+  messageId: z.string().min(1),
+  role: ChatMessageRoleSchema,
+  snippet: z.string(),
+  createdAt: z.string(),
+});
+export type ChatSearchHit = z.infer<typeof ChatSearchHitSchema>;
+
+export const ChatStreamStatusSchema = z.object({
+  streamId: z.string().min(1),
+  conversationId: z.string().min(1),
+  messageId: z.string().min(1),
+  arenaSide: ChatArenaSideSchema,
+  modelName: z.string().nullable(),
+  status: ChatMessageStatusSchema,
+  content: z.string(),
+  reasoningContent: z.string().nullable(),
+  toolCalls: z.array(ChatToolCallSchema),
+  promptTokens: z.number().int().nonnegative().nullable(),
+  completionTokens: z.number().int().nonnegative().nullable(),
+  tokensPerSec: z.number().nonnegative().nullable(),
+  errorMessage: z.string().nullable(),
+});
+export type ChatStreamStatus = z.infer<typeof ChatStreamStatusSchema>;
+
+export const ChatSendResultSchema = z.object({
+  userMessage: ChatMessageSchema,
+  assistantMessages: z.array(ChatMessageSchema),
+  streamIds: z.array(z.string().min(1)),
+});
+export type ChatSendResult = z.infer<typeof ChatSendResultSchema>;
+
+export const ChatExportFormatSchema = z.enum(['markdown', 'json']);
+export type ChatExportFormat = z.infer<typeof ChatExportFormatSchema>;
+
+export const ChatExportPayloadSchema = z.object({
+  filename: z.string().min(1),
+  mimeType: z.string().min(1),
+  content: z.string(),
+});
+export type ChatExportPayload = z.infer<typeof ChatExportPayloadSchema>;

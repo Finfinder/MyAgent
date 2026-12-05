@@ -7,12 +7,14 @@ import settingsPl from './locales/pl/settings.json';
 import errorsPl from './locales/pl/errors.json';
 import navPl from './locales/pl/nav.json';
 import modelsPl from './locales/pl/models.json';
+import chatsPl from './locales/pl/chats.json';
 
 import commonEn from './locales/en/common.json';
 import settingsEn from './locales/en/settings.json';
 import errorsEn from './locales/en/errors.json';
 import navEn from './locales/en/nav.json';
 import modelsEn from './locales/en/models.json';
+import chatsEn from './locales/en/chats.json';
 
 export const resources = {
   pl: {
@@ -21,6 +23,7 @@ export const resources = {
     errors: errorsPl,
     nav: navPl,
     models: modelsPl,
+    chats: chatsPl,
   },
   en: {
     common: commonEn,
@@ -28,6 +31,7 @@ export const resources = {
     errors: errorsEn,
     nav: navEn,
     models: modelsEn,
+    chats: chatsEn,
   },
 } as const;
 
@@ -45,7 +49,7 @@ export function initI18n(initialLanguage: SupportedLanguage = 'pl'): I18nInstanc
       fallbackLng: 'en',
       supportedLngs: [...supportedLanguages],
       defaultNS,
-      ns: ['common', 'settings', 'errors', 'nav', 'models'],
+      ns: ['common', 'settings', 'errors', 'nav', 'models', 'chats'],
       interpolation: {
         escapeValue: false,
       },

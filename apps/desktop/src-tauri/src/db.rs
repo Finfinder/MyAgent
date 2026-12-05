@@ -397,6 +397,64 @@ DROP TABLE llama_model_configs;
 ALTER TABLE llama_model_configs_v3 RENAME TO llama_model_configs;
 "#;
 
+const MIGRATION_009: &str = r#"
+CREATE TABLE IF NOT EXISTS chat_folders (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL DEFAULT 'indigo',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS chat_conversations (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    folder_id TEXT REFERENCES chat_folders(id) ON DELETE SET NULL,
+    is_pinned INTEGER NOT NULL DEFAULT 0,
+    model_config_id TEXT,
+    secondary_model_config_id TEXT,
+    split_view_enabled INTEGER NOT NULL DEFAULT 0,
+    execution_mode TEXT NOT NULL CHECK (execution_mode IN ('sandbox', 'system')) DEFAULT 'sandbox',
+    system_prompt TEXT,
+    active_leaf_message_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+    parent_id TEXT REFERENCES chat_messages(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('system', 'user', 'assistant', 'tool')),
+    content TEXT NOT NULL DEFAULT '',
+    reasoning_content TEXT,
+    tool_calls_json TEXT NOT NULL DEFAULT '[]',
+    attachments_json TEXT NOT NULL DEFAULT '[]',
+    model_name TEXT,
+    arena_side TEXT NOT NULL CHECK (arena_side IN ('primary', 'secondary')) DEFAULT 'primary',
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    tokens_per_sec REAL,
+    status TEXT NOT NULL CHECK (status IN ('streaming', 'completed', 'stopped', 'error')) DEFAULT 'completed',
+    error_message TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_messages_conv ON chat_messages(conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_parent ON chat_messages(parent_id);
+CREATE INDEX IF NOT EXISTS idx_chat_conversations_folder ON chat_conversations(folder_id, is_pinned, updated_at);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS chat_messages_fts USING fts5(
+    message_id UNINDEXED,
+    conversation_id UNINDEXED,
+    title,
+    content,
+    reasoning_content,
+    tokenize='unicode61 remove_diacritics 2'
+);
+"#;
+
 /// Opens the SQLite database in WAL mode and runs pending schema migrations.
 pub fn init_database(db_path: &Path) -> Result<Connection, DbError> {
     let conn = Connection::open(db_path)?;
@@ -521,6 +579,20 @@ fn run_migrations(conn: &Connection) -> Result<(), DbError> {
         conn.execute(
             "INSERT INTO schema_migrations (version) VALUES (?1)",
             [8_i64],
+        )?;
+    }
+
+    let v9_applied: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = 9",
+        [],
+        |row| row.get(0),
+    )?;
+
+    if v9_applied == 0 {
+        conn.execute_batch(MIGRATION_009)?;
+        conn.execute(
+            "INSERT INTO schema_migrations (version) VALUES (?1)",
+            [9_i64],
         )?;
     }
 
@@ -778,7 +850,7 @@ mod tests {
                 row.get(0)
             })
             .expect("count migrations");
-        assert_eq!(count, 8);
+        assert_eq!(count, 9);
 
         // Verify audit_logs immutability triggers block UPDATE and DELETE
         record_audit_log(&conn2, "test", "audit.check", None, "ok", None)

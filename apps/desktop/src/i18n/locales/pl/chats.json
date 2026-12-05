@@ -1,0 +1,109 @@
+{
+  "title": "Chaty",
+  "newChat": "Nowy czat",
+  "sidebar": {
+    "searchPlaceholder": "Szukaj w rozmowach (FTS5)...",
+    "searchResultsTitle": "Wyniki wyszukiwania ({{count}})",
+    "noSearchResults": "Brak dopasowań w historii czatów.",
+    "clearSearch": "Wyczyść wyszukiwanie",
+    "foldersTitle": "Foldery",
+    "allChats": "Wszystkie czaty",
+    "newFolderButton": "Nowy folder",
+    "newFolderPlaceholder": "Nazwa folderu...",
+    "createFolderConfirm": "Utwórz",
+    "cancel": "Anuluj",
+    "deleteFolder": "Usuń folder",
+    "pinnedSection": "PRZYPIĘTE",
+    "recentSection": "OSTATNIE ROZMOWY",
+    "emptyConversations": "Brak rozmów. Kliknij „Nowy czat”, aby rozpocząć.",
+    "pinChat": "Przypnij czat",
+    "unpinChat": "Odepnij czat",
+    "renameChat": "Zmień nazwę",
+    "moveToFolder": "Przenieś do folderu",
+    "noFolderOption": "Bez folderu",
+    "deleteChat": "Usuń czat",
+    "messagesCount": "{{count}} wiad."
+  },
+  "toolbar": {
+    "primaryModelLabel": "Model główny",
+    "modelALabel": "Model A (lewy)",
+    "modelBLabel": "Model B (prawy)",
+    "noModelRunning": "Brak aktywnego slotu",
+    "openModelsHint": "Uruchom model w zakładce Modele",
+    "splitViewEnable": "Split View (Arena)",
+    "splitViewActive": "Arena aktywna",
+    "modeSandbox": "Piaskownica",
+    "modeSystem": "System",
+    "modeTooltip": "Tryb wykonywania narzędzi: bezpieczna Piaskownica vs System (z ochroną HITL)",
+    "systemPromptButton": "Prompt systemowy",
+    "systemPromptPlaceholder": "Opcjonalne instrukcje systemowe dla tej rozmowy...",
+    "saveSystemPrompt": "Zapisz instrukcję",
+    "exportButton": "Eksportuj",
+    "exportMarkdown": "Eksportuj do Markdown (.md)",
+    "exportJson": "Eksportuj do JSON (.json)",
+    "exportedNotice": "Wyeksportowano: {{filename}}"
+  },
+  "messages": {
+    "emptyTitle": "Rozpocznij nową rozmowę",
+    "emptySubtitle": "Obsługa strumieniowania SSE, Markdown, KaTeX, diagramów Mermaid, bloków <think>, kart narzędzi, gałęzi oraz porównania dwóch modeli (Arena).",
+    "youLabel": "Ty",
+    "assistantLabel": "Asystent",
+    "arenaModelABadge": "Model A",
+    "arenaModelBBadge": "Model B",
+    "chooseArenaWinner": "Kontynuuj z tą odpowiedzią",
+    "arenaWinnerSelected": "Wybrana gałąź",
+    "editMessage": "Edytuj i utwórz gałąź",
+    "saveEditBranch": "Zapisz jako nową gałąź",
+    "cancelEdit": "Anuluj",
+    "regenerate": "Wygeneruj ponownie",
+    "copyMessage": "Kopiuj treść",
+    "copied": "Skopiowano",
+    "branchIndicator": "{{current}} / {{total}}",
+    "prevBranch": "Poprzednia gałąź",
+    "nextBranch": "Następna gałąź",
+    "streamingLabel": "Generowanie...",
+    "stoppedBadge": "Zatrzymano",
+    "tokensPerSec": "{{tps}} tok/s",
+    "tokensCount": "{{count}} tok."
+  },
+  "thinking": {
+    "label": "Proces myślenia (<think>)",
+    "streamingLabel": "Myślenie...",
+    "wordsCount": "{{count}} słów",
+    "expand": "Rozwiń tok rozumowania",
+    "collapse": "Zwiń tok rozumowania"
+  },
+  "toolCall": {
+    "title": "Wywołanie narzędzia",
+    "argumentsLabel": "Argumenty (JSON)",
+    "resultLabel": "Wynik",
+    "durationMs": "{{ms}} ms",
+    "status": {
+      "pending": "Oczekuje",
+      "running": "Wykonywanie...",
+      "completed": "Zakończono",
+      "error": "Błąd"
+    }
+  },
+  "renderer": {
+    "copyCode": "Kopiuj kod",
+    "codeCopied": "Skopiowano",
+    "mermaidLabel": "Diagram Mermaid",
+    "mermaidError": "Nie udało się wyrenderować diagramu Mermaid"
+  },
+  "composer": {
+    "placeholder": "Napisz wiadomość... (Enter wysyła, Shift+Enter nowa linia)",
+    "attachButton": "Załącz plik (obraz, kod, tekst, PDF)",
+    "removeAttachment": "Usuń załącznik",
+    "sendButton": "Wyślij",
+    "stopButton": "Zatrzymaj",
+    "attachmentLines": "{{count}} linii",
+    "attachmentKinds": {
+      "image": "Obraz (VLM)",
+      "code": "Kod",
+      "text": "Tekst",
+      "pdf": "PDF"
+    },
+    "branchingHint": "Edycja wcześniejszej wiadomości tworzy nową gałąź bez utraty historii."
+  }
+}
