@@ -1,0 +1,109 @@
+{
+  "title": "Chats",
+  "newChat": "New Chat",
+  "sidebar": {
+    "searchPlaceholder": "Search conversations (FTS5)...",
+    "searchResultsTitle": "Search results ({{count}})",
+    "noSearchResults": "No matches found in chat history.",
+    "clearSearch": "Clear search",
+    "foldersTitle": "Folders",
+    "allChats": "All Chats",
+    "newFolderButton": "New folder",
+    "newFolderPlaceholder": "Folder name...",
+    "createFolderConfirm": "Create",
+    "cancel": "Cancel",
+    "deleteFolder": "Delete folder",
+    "pinnedSection": "PINNED",
+    "recentSection": "RECENT CONVERSATIONS",
+    "emptyConversations": "No conversations yet. Click \"New Chat\" to begin.",
+    "pinChat": "Pin chat",
+    "unpinChat": "Unpin chat",
+    "renameChat": "Rename",
+    "moveToFolder": "Move to folder",
+    "noFolderOption": "No folder",
+    "deleteChat": "Delete chat",
+    "messagesCount": "{{count}} msgs"
+  },
+  "toolbar": {
+    "primaryModelLabel": "Primary model",
+    "modelALabel": "Model A (left)",
+    "modelBLabel": "Model B (right)",
+    "noModelRunning": "No active slot",
+    "openModelsHint": "Start a model in the Models tab",
+    "splitViewEnable": "Split View (Arena)",
+    "splitViewActive": "Arena Active",
+    "modeSandbox": "Sandbox",
+    "modeSystem": "System",
+    "modeTooltip": "Tool execution mode: isolated Sandbox vs System (with HITL guard)",
+    "systemPromptButton": "System prompt",
+    "systemPromptPlaceholder": "Optional system instructions for this conversation...",
+    "saveSystemPrompt": "Save prompt",
+    "exportButton": "Export",
+    "exportMarkdown": "Export as Markdown (.md)",
+    "exportJson": "Export as JSON (.json)",
+    "exportedNotice": "Exported: {{filename}}"
+  },
+  "messages": {
+    "emptyTitle": "Start a new conversation",
+    "emptySubtitle": "Supports SSE streaming, Markdown, KaTeX math, Mermaid diagrams, <think> blocks, tool-call cards, non-destructive branching, and two-model Arena Split View.",
+    "youLabel": "You",
+    "assistantLabel": "Assistant",
+    "arenaModelABadge": "Model A",
+    "arenaModelBBadge": "Model B",
+    "chooseArenaWinner": "Continue with this reply",
+    "arenaWinnerSelected": "Selected branch",
+    "editMessage": "Edit & create branch",
+    "saveEditBranch": "Save as new branch",
+    "cancelEdit": "Cancel",
+    "regenerate": "Regenerate",
+    "copyMessage": "Copy text",
+    "copied": "Copied",
+    "branchIndicator": "{{current}} / {{total}}",
+    "prevBranch": "Previous branch",
+    "nextBranch": "Next branch",
+    "streamingLabel": "Streaming...",
+    "stoppedBadge": "Stopped",
+    "tokensPerSec": "{{tps}} tok/s",
+    "tokensCount": "{{count}} tok"
+  },
+  "thinking": {
+    "label": "Reasoning (<think>)",
+    "streamingLabel": "Thinking...",
+    "wordsCount": "{{count}} words",
+    "expand": "Expand reasoning",
+    "collapse": "Collapse reasoning"
+  },
+  "toolCall": {
+    "title": "Tool Call",
+    "argumentsLabel": "Arguments (JSON)",
+    "resultLabel": "Result",
+    "durationMs": "{{ms}} ms",
+    "status": {
+      "pending": "Pending",
+      "running": "Running...",
+      "completed": "Completed",
+      "error": "Error"
+    }
+  },
+  "renderer": {
+    "copyCode": "Copy code",
+    "codeCopied": "Copied",
+    "mermaidLabel": "Mermaid Diagram",
+    "mermaidError": "Failed to render Mermaid diagram"
+  },
+  "composer": {
+    "placeholder": "Type a message... (Enter to send, Shift+Enter for new line)",
+    "attachButton": "Attach file (image, code, text, PDF)",
+    "removeAttachment": "Remove attachment",
+    "sendButton": "Send",
+    "stopButton": "Stop",
+    "attachmentLines": "{{count}} lines",
+    "attachmentKinds": {
+      "image": "Image (VLM)",
+      "code": "Code",
+      "text": "Text",
+      "pdf": "PDF"
+    },
+    "branchingHint": "Editing an earlier message creates a non-destructive branch without losing history."
+  }
+}

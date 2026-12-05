@@ -28,6 +28,7 @@ import {
 import { CommandPalette, type CommandPaletteItem } from './components/layout/CommandPalette';
 import { Sidebar } from './components/layout/Sidebar';
 import { WorkspacePlaceholder } from './components/layout/WorkspacePlaceholder';
+import { ChatsWorkspace } from './components/chats/ChatsWorkspace';
 import {
   DownloadToastContainer,
   type DownloadToastItem,
@@ -821,6 +822,8 @@ export function App() {
             onPauseDownload={handlePauseHfDownload}
             onCancelDownload={handleCancelHfDownload}
           />
+        ) : activeTab?.id === 'chats' ? (
+          <ChatsWorkspace onNavigateTab={setActiveTabId} />
         ) : (
           activeTab && <WorkspacePlaceholder tab={activeTab} />
         )}

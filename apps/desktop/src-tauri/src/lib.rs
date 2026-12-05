@@ -1,3 +1,4 @@
+mod chat_manager;
 mod command_guard;
 mod data_dir;
 mod db;
@@ -16,6 +17,11 @@ use std::sync::{Arc, Mutex};
 use tauri::{Manager, RunEvent, State};
 use zeroize::Zeroizing;
 
+use crate::chat_manager::{
+    prepare_attachment_from_bytes, prepare_attachment_from_path, ChatAttachment, ChatConversation,
+    ChatConversationDetail, ChatConversationPatch, ChatExportPayload, ChatFolder, ChatManager,
+    ChatSearchHit, ChatSendRequest, ChatSendResult, ChatStreamStatus,
+};
 use crate::command_guard::{
     CommandAssessment, CommandGuard, CommandSubmissionResult, HitlApprovalRequest, NtfsAclStatus,
 };
@@ -52,6 +58,7 @@ pub struct AppState {
     pub sandbox: Arc<SandboxManager>,
     pub llama_manager: Arc<LlamaManager>,
     pub hf_hub: Arc<HfHubManager>,
+    pub chat_manager: Arc<ChatManager>,
 }
 
 #[derive(Debug, Serialize)]
@@ -933,6 +940,264 @@ async fn pick_models_directory(
     .map_err(|e| e.to_string())?
 }
 
+// -----------------------------------------------------------------------------
+// Phase 4: Multi-threaded Chats, Branching, FTS5 Search & Split View Arena (#16)
+// -----------------------------------------------------------------------------
+
+#[tauri::command]
+fn list_chat_folders(state: State<'_, AppState>) -> Result<Vec<ChatFolder>, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .chat_manager
+        .list_folders(&conn)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_chat_folder(
+    state: State<'_, AppState>,
+    name: String,
+    color: Option<String>,
+) -> Result<ChatFolder, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .chat_manager
+        .create_folder(&conn, &name, color.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn update_chat_folder(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+    color: Option<String>,
+) -> Result<ChatFolder, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .chat_manager
+        .update_folder(&conn, &id, &name, color.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_chat_folder(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .chat_manager
+        .delete_folder(&conn, &id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_chat_conversations(
+    state: State<'_, AppState>,
+    folder_id: Option<String>,
+) -> Result<Vec<ChatConversation>, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .chat_manager
+        .list_conversations(&conn, folder_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn create_chat_conversation(
+    state: State<'_, AppState>,
+    title: Option<String>,
+    folder_id: Option<String>,
+    model_config_id: Option<String>,
+    secondary_model_config_id: Option<String>,
+    split_view_enabled: Option<bool>,
+    execution_mode: Option<String>,
+    system_prompt: Option<String>,
+) -> Result<ChatConversation, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .chat_manager
+        .create_conversation(
+            &conn,
+            title.as_deref(),
+            folder_id.as_deref(),
+            model_config_id.as_deref(),
+            secondary_model_config_id.as_deref(),
+            split_view_enabled.unwrap_or(false),
+            execution_mode.as_deref(),
+            system_prompt.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn update_chat_conversation(
+    state: State<'_, AppState>,
+    id: String,
+    patch: ChatConversationPatch,
+) -> Result<ChatConversation, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .chat_manager
+        .update_conversation(&conn, &id, &patch)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_chat_conversation(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .chat_manager
+        .delete_conversation(&conn, &id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_chat_conversation_detail(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> Result<ChatConversationDetail, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .chat_manager
+        .get_conversation_detail(&conn, &conversation_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn search_chat_messages(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<ChatSearchHit>, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .chat_manager
+        .search_messages(&conn, &query, limit.unwrap_or(30))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_chat_conversation(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    format: String,
+    active_leaf_id: Option<String>,
+) -> Result<ChatExportPayload, String> {
+    let conn = state.db_conn.lock().map_err(|e| e.to_string())?;
+    state
+        .chat_manager
+        .export_conversation(&conn, &conversation_id, &format, active_leaf_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn send_chat_message(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    request: ChatSendRequest,
+) -> Result<ChatSendResult, String> {
+    let telemetry = state.telemetry.snapshot();
+    state
+        .chat_manager
+        .send_message_shared(
+            Some(app),
+            Arc::clone(&state.db_conn),
+            Arc::clone(&state.llama_manager),
+            Arc::clone(&state.scrubber),
+            telemetry,
+            request,
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn regenerate_chat_message(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    conversation_id: String,
+    target_message_id: String,
+    model_config_id: Option<String>,
+) -> Result<ChatSendResult, String> {
+    let telemetry = state.telemetry.snapshot();
+    state
+        .chat_manager
+        .regenerate_message_shared(
+            Some(app),
+            Arc::clone(&state.db_conn),
+            Arc::clone(&state.llama_manager),
+            Arc::clone(&state.scrubber),
+            telemetry,
+            conversation_id,
+            target_message_id,
+            model_config_id,
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_chat_streams(
+    state: State<'_, AppState>,
+    conversation_id: Option<String>,
+) -> Vec<ChatStreamStatus> {
+    state
+        .chat_manager
+        .list_active_streams(conversation_id.as_deref())
+}
+
+#[tauri::command]
+fn stop_chat_stream(state: State<'_, AppState>, stream_id: String) -> bool {
+    state.chat_manager.stop_stream(&stream_id)
+}
+
+#[tauri::command]
+fn stop_conversation_chat_streams(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> usize {
+    state
+        .chat_manager
+        .stop_conversation_streams(&conversation_id)
+}
+
+#[tauri::command]
+async fn pick_chat_attachments() -> Result<Vec<ChatAttachment>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dialog = rfd::FileDialog::new()
+            .set_title("Select chat attachments (images, code, text, PDF)")
+            .add_filter(
+                "Supported attachments",
+                &[
+                    "png", "jpg", "jpeg", "webp", "gif", "pdf", "txt", "md", "json", "csv", "ts",
+                    "tsx", "js", "jsx", "rs", "py", "go", "java", "c", "cpp", "h", "html", "css",
+                    "sql", "yaml", "yml", "toml", "sh", "ps1",
+                ],
+            );
+        let Some(paths) = dialog.pick_files() else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for p in paths {
+            out.push(prepare_attachment_from_path(&p).map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn parse_chat_attachment(
+    name: String,
+    mime_type: Option<String>,
+    base64_data: String,
+) -> Result<ChatAttachment, String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64_data.trim())
+        .map_err(|e| format!("invalid base64 attachment payload: {e}"))?;
+    prepare_attachment_from_bytes(&name, mime_type.as_deref(), &bytes).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn ping_engine(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let status = state.supervisor.status();
@@ -999,6 +1264,7 @@ pub fn run() {
     let llama_manager = Arc::new(LlamaManager::new(&data_dir));
     let llama_manager_for_exit = Arc::clone(&llama_manager);
     let hf_hub = Arc::new(HfHubManager::new(&data_dir));
+    let chat_manager = Arc::new(ChatManager::new());
 
     let engine_entry = resolve_engine_entrypoint();
     let supervisor = Arc::new(ProcessSupervisor::new(data_dir.clone(), engine_entry));
@@ -1024,6 +1290,7 @@ pub fn run() {
             sandbox,
             llama_manager,
             hf_hub,
+            chat_manager,
         })
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
@@ -1102,6 +1369,24 @@ pub fn run() {
             reveal_model_in_explorer,
             open_models_directory,
             pick_models_directory,
+            list_chat_folders,
+            create_chat_folder,
+            update_chat_folder,
+            delete_chat_folder,
+            list_chat_conversations,
+            create_chat_conversation,
+            update_chat_conversation,
+            delete_chat_conversation,
+            get_chat_conversation_detail,
+            search_chat_messages,
+            export_chat_conversation,
+            send_chat_message,
+            regenerate_chat_message,
+            list_chat_streams,
+            stop_chat_stream,
+            stop_conversation_chat_streams,
+            pick_chat_attachments,
+            parse_chat_attachment,
             ping_engine
         ])
         .build(tauri::generate_context!())

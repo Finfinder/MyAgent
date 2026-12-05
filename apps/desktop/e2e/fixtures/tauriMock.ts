@@ -263,6 +263,71 @@ export interface MockTauriState {
       error: string | null;
     };
   };
+  chats: {
+    nextFolderId: number;
+    nextConvId: number;
+    nextMsgId: number;
+    nextStreamId: number;
+    folders: Array<{
+      id: string;
+      name: string;
+      color: string;
+      sortOrder: number;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+    conversations: Array<{
+      id: string;
+      title: string;
+      folderId: string | null;
+      isPinned: boolean;
+      modelConfigId: string | null;
+      secondaryModelConfigId: string | null;
+      splitViewEnabled: boolean;
+      executionMode: 'sandbox' | 'system';
+      systemPrompt: string | null;
+      activeLeafMessageId: string | null;
+      messageCount: number;
+      lastMessagePreview: string | null;
+      createdAt: string;
+      updatedAt: string;
+    }>;
+    messages: Array<{
+      id: string;
+      conversationId: string;
+      parentId: string | null;
+      role: 'system' | 'user' | 'assistant' | 'tool';
+      content: string;
+      reasoningContent: string | null;
+      toolCalls: Array<{
+        id: string;
+        name: string;
+        argumentsJson: string;
+        result: string | null;
+        status: 'pending' | 'running' | 'completed' | 'error';
+        durationMs: number | null;
+      }>;
+      attachments: Array<{
+        id: string;
+        name: string;
+        mimeType: string;
+        kind: 'image' | 'code' | 'text' | 'pdf';
+        sizeBytes: number;
+        dataUrl: string | null;
+        textContent: string | null;
+        language: string | null;
+        lineCount: number | null;
+      }>;
+      modelName: string | null;
+      arenaSide: 'primary' | 'secondary';
+      promptTokens: number | null;
+      completionTokens: number | null;
+      tokensPerSec: number | null;
+      status: 'streaming' | 'completed' | 'stopped' | 'error';
+      errorMessage: string | null;
+      createdAt: string;
+    }>;
+  };
   auditLogs: MockAuditLogRecord[];
   invokedCommands: Array<{ cmd: string; args: Record<string, unknown> }>;
 }
@@ -394,6 +459,15 @@ export async function installTauriMock(
           localPath: null,
           error: null,
         },
+      },
+      chats: {
+        nextFolderId: 1,
+        nextConvId: 1,
+        nextMsgId: 1,
+        nextStreamId: 1,
+        folders: [],
+        conversations: [],
+        messages: [],
       },
       auditLogs: [],
       invokedCommands: [],
@@ -1858,6 +1932,382 @@ export async function installTauriMock(
           appendAudit('user', 'hf.models_dir.update', 'D:\\AI\\Models', 'ok', null);
           saveState(state);
           return structuredClone(state.hf.downloadSettings);
+        }
+
+        case 'list_chat_folders':
+          return structuredClone(state.chats.folders);
+
+        case 'create_chat_folder': {
+          const name = String(args.name ?? '').trim();
+          const color = String(args.color ?? 'indigo');
+          const folder = {
+            id: `folder-${state.chats.nextFolderId++}`,
+            name,
+            color,
+            sortOrder: state.chats.folders.length,
+            createdAt: '2026-12-05 02:00:00',
+            updatedAt: '2026-12-05 02:00:00',
+          };
+          state.chats.folders.push(folder);
+          saveState(state);
+          return structuredClone(folder);
+        }
+
+        case 'update_chat_folder': {
+          const id = String(args.id ?? '');
+          const f = state.chats.folders.find((item) => item.id === id);
+          if (!f) throw new Error(`Folder not found: ${id}`);
+          f.name = String(args.name ?? f.name).trim();
+          if (typeof args.color === 'string') f.color = args.color;
+          saveState(state);
+          return structuredClone(f);
+        }
+
+        case 'delete_chat_folder': {
+          const id = String(args.id ?? '');
+          state.chats.folders = state.chats.folders.filter((f) => f.id !== id);
+          for (const c of state.chats.conversations) {
+            if (c.folderId === id) c.folderId = null;
+          }
+          saveState(state);
+          return true;
+        }
+
+        case 'list_chat_conversations': {
+          const folderId = (args.folderId as string | null | undefined) ?? null;
+          const items = state.chats.conversations
+            .filter((c) => !folderId || c.folderId === folderId)
+            .map((c) => {
+              const msgs = state.chats.messages.filter((m) => m.conversationId === c.id);
+              const last = msgs[msgs.length - 1];
+              return {
+                ...c,
+                messageCount: msgs.length,
+                lastMessagePreview: last ? last.content.slice(0, 100) : null,
+              };
+            })
+            .sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
+          return structuredClone(items);
+        }
+
+        case 'create_chat_conversation': {
+          const conv = {
+            id: `conv-${state.chats.nextConvId++}`,
+            title: String(args.title ?? 'Nowy czat').trim() || 'Nowy czat',
+            folderId: (args.folderId as string | null | undefined) ?? null,
+            isPinned: false,
+            modelConfigId: (args.modelConfigId as string | null | undefined) ?? null,
+            secondaryModelConfigId:
+              (args.secondaryModelConfigId as string | null | undefined) ?? null,
+            splitViewEnabled: Boolean(args.splitViewEnabled),
+            executionMode:
+              args.executionMode === 'system' ? ('system' as const) : ('sandbox' as const),
+            systemPrompt: (args.systemPrompt as string | null | undefined) ?? null,
+            activeLeafMessageId: null,
+            messageCount: 0,
+            lastMessagePreview: null,
+            createdAt: '2026-12-05 02:00:00',
+            updatedAt: '2026-12-05 02:00:00',
+          };
+          state.chats.conversations.unshift(conv);
+          saveState(state);
+          return structuredClone(conv);
+        }
+
+        case 'update_chat_conversation': {
+          const id = String(args.id ?? '');
+          const patch = (args.patch ?? {}) as Record<string, unknown>;
+          const conv = state.chats.conversations.find((c) => c.id === id);
+          if (!conv) throw new Error(`Conversation not found: ${id}`);
+          if (typeof patch.title === 'string' && patch.title.trim()) conv.title = patch.title;
+          if ('folderId' in patch) conv.folderId = (patch.folderId as string | null) ?? null;
+          if (typeof patch.isPinned === 'boolean') conv.isPinned = patch.isPinned;
+          if ('modelConfigId' in patch)
+            conv.modelConfigId = (patch.modelConfigId as string | null) ?? null;
+          if ('secondaryModelConfigId' in patch)
+            conv.secondaryModelConfigId = (patch.secondaryModelConfigId as string | null) ?? null;
+          if (typeof patch.splitViewEnabled === 'boolean')
+            conv.splitViewEnabled = patch.splitViewEnabled;
+          if (patch.executionMode === 'sandbox' || patch.executionMode === 'system')
+            conv.executionMode = patch.executionMode;
+          if ('systemPrompt' in patch)
+            conv.systemPrompt = (patch.systemPrompt as string | null) ?? null;
+          if ('activeLeafMessageId' in patch)
+            conv.activeLeafMessageId = (patch.activeLeafMessageId as string | null) ?? null;
+          saveState(state);
+          return structuredClone(conv);
+        }
+
+        case 'delete_chat_conversation': {
+          const id = String(args.id ?? '');
+          state.chats.conversations = state.chats.conversations.filter((c) => c.id !== id);
+          state.chats.messages = state.chats.messages.filter((m) => m.conversationId !== id);
+          saveState(state);
+          return true;
+        }
+
+        case 'get_chat_conversation_detail': {
+          const cid = String(args.conversationId ?? '');
+          const conv = state.chats.conversations.find((c) => c.id === cid);
+          if (!conv) throw new Error(`Conversation not found: ${cid}`);
+          const msgs = state.chats.messages.filter((m) => m.conversationId === cid);
+          return structuredClone({
+            conversation: {
+              ...conv,
+              messageCount: msgs.length,
+              lastMessagePreview: msgs[msgs.length - 1]?.content.slice(0, 100) ?? null,
+            },
+            messages: msgs,
+          });
+        }
+
+        case 'search_chat_messages': {
+          const fold = (s: string) =>
+            s
+              .toLowerCase()
+              .replace(/ł/g, 'l')
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '');
+          const q = fold(String(args.query ?? '').trim());
+          if (!q) return [];
+          const hits = [];
+          for (const m of state.chats.messages) {
+            const conv = state.chats.conversations.find((c) => c.id === m.conversationId);
+            const hay = fold(`${conv?.title ?? ''} ${m.content} ${m.reasoningContent ?? ''}`);
+            if (hay.includes(q)) {
+              hits.push({
+                conversationId: m.conversationId,
+                conversationTitle: conv?.title ?? 'Chat',
+                messageId: m.id,
+                role: m.role,
+                snippet: m.content.slice(0, 120),
+                createdAt: m.createdAt,
+              });
+            }
+          }
+          return hits;
+        }
+
+        case 'export_chat_conversation': {
+          const cid = String(args.conversationId ?? '');
+          const format = String(args.format ?? 'markdown');
+          const conv = state.chats.conversations.find((c) => c.id === cid);
+          if (!conv) throw new Error(`Conversation not found: ${cid}`);
+          const msgs = state.chats.messages.filter((m) => m.conversationId === cid);
+          if (format === 'json') {
+            return {
+              filename: `${conv.title.replace(/\W+/g, '-')}.json`,
+              mimeType: 'application/json',
+              content: JSON.stringify(
+                { version: 1, conversation: conv, allMessages: msgs },
+                null,
+                2,
+              ),
+            };
+          }
+          const md = `# ${conv.title}\n\n${msgs.map((m) => `## ${m.role}\n\n${m.content}`).join('\n\n---\n\n')}`;
+          return {
+            filename: `${conv.title.replace(/\W+/g, '-')}.md`,
+            mimeType: 'text/markdown;charset=utf-8',
+            content: md,
+          };
+        }
+
+        case 'send_chat_message': {
+          const req = args.request as {
+            conversationId: string;
+            parentId: string | null;
+            content: string;
+            attachments: MockTauriState['chats']['messages'][number]['attachments'];
+            modelConfigId: string | null;
+            secondaryModelConfigId: string | null;
+            splitViewEnabled: boolean;
+          };
+          const conv = state.chats.conversations.find((c) => c.id === req.conversationId);
+          if (!conv) throw new Error(`Conversation not found: ${req.conversationId}`);
+          if (
+            state.chats.messages.filter((m) => m.conversationId === conv.id).length === 0 &&
+            (conv.title === 'Nowy czat' || conv.title === 'New Chat')
+          ) {
+            conv.title = req.content.slice(0, 48);
+          }
+          const userMsg = {
+            id: `msg-${state.chats.nextMsgId++}`,
+            conversationId: conv.id,
+            parentId: req.parentId,
+            role: 'user' as const,
+            content: req.content,
+            reasoningContent: null,
+            toolCalls: [],
+            attachments: req.attachments ?? [],
+            modelName: null,
+            arenaSide: 'primary' as const,
+            promptTokens: null,
+            completionTokens: null,
+            tokensPerSec: null,
+            status: 'completed' as const,
+            errorMessage: null,
+            createdAt: '2026-12-05 02:05:00',
+          };
+          state.chats.messages.push(userMsg);
+
+          const makeReply = (side: 'primary' | 'secondary', modelName: string) => ({
+            id: `msg-${state.chats.nextMsgId++}`,
+            conversationId: conv.id,
+            parentId: userMsg.id,
+            role: 'assistant' as const,
+            content:
+              side === 'primary'
+                ? `### Odpowiedź (${modelName})\n\nAnaliza dla: **${req.content}**\n\n\`\`\`rust\nfn main() { println!("Hello MyAgent"); }\n\`\`\`\n\n$$E = mc^2$$\n\n\`\`\`mermaid\ngraph LR\n  A[User] --> B[MyAgent]\n\`\`\``
+                : `### Porównanie (${modelName})\n\nAlternatywna odpowiedź dla: **${req.content}** z wzorem $a^2 + b^2 = c^2$.`,
+            reasoningContent: `Sprawdzam kontekst dla "${req.content}" i weryfikuję narzędzia.`,
+            toolCalls: [
+              {
+                id: `call-${state.chats.nextMsgId}`,
+                name: 'read_file',
+                argumentsJson: '{"path":"Cargo.toml"}',
+                result: 'name = "myagent-desktop"',
+                status: 'completed' as const,
+                durationMs: 14,
+              },
+            ],
+            attachments: [],
+            modelName,
+            arenaSide: side,
+            promptTokens: 48,
+            completionTokens: 96,
+            tokensPerSec: side === 'primary' ? 58.4 : 71.2,
+            status: 'completed' as const,
+            errorMessage: null,
+            createdAt: '2026-12-05 02:05:02',
+          });
+
+          const primaryMsg = makeReply('primary', 'Qwen4-35B-A3B-GGUF');
+          state.chats.messages.push(primaryMsg);
+          const assistantMessages = [primaryMsg];
+          const streamIds = [`stream-${state.chats.nextStreamId++}`];
+
+          if (req.splitViewEnabled) {
+            const secMsg = makeReply('secondary', 'Llama-3.3-8B-Text-GGUF');
+            state.chats.messages.push(secMsg);
+            assistantMessages.push(secMsg);
+            streamIds.push(`stream-${state.chats.nextStreamId++}`);
+          }
+          conv.activeLeafMessageId = primaryMsg.id;
+          conv.splitViewEnabled = req.splitViewEnabled;
+          saveState(state);
+          return structuredClone({
+            userMessage: userMsg,
+            assistantMessages,
+            streamIds,
+          });
+        }
+
+        case 'regenerate_chat_message': {
+          const cid = String(args.conversationId ?? '');
+          const targetId = String(args.targetMessageId ?? '');
+          const target = state.chats.messages.find((m) => m.id === targetId);
+          if (!target) throw new Error(`Message not found: ${targetId}`);
+          const parentUserId = target.role === 'assistant' ? target.parentId : target.id;
+          const userMsg = state.chats.messages.find((m) => m.id === parentUserId) ?? target;
+          const regenMsg = {
+            id: `msg-${state.chats.nextMsgId++}`,
+            conversationId: cid,
+            parentId: userMsg.id,
+            role: 'assistant' as const,
+            content: `Wygenerowana ponownie odpowiedź v2 dla: **${userMsg.content}**`,
+            reasoningContent: 'Nowa iteracja rozumowania po regeneracji.',
+            toolCalls: [],
+            attachments: [],
+            modelName: target.modelName ?? 'Qwen4-35B-A3B-GGUF',
+            arenaSide: target.arenaSide,
+            promptTokens: 42,
+            completionTokens: 64,
+            tokensPerSec: 61.5,
+            status: 'completed' as const,
+            errorMessage: null,
+            createdAt: '2026-12-05 02:06:00',
+          };
+          state.chats.messages.push(regenMsg);
+          const conv = state.chats.conversations.find((c) => c.id === cid);
+          if (conv) conv.activeLeafMessageId = regenMsg.id;
+          saveState(state);
+          return structuredClone({
+            userMessage: userMsg,
+            assistantMessages: [regenMsg],
+            streamIds: [`stream-${state.chats.nextStreamId++}`],
+          });
+        }
+
+        case 'list_chat_streams':
+          return [];
+
+        case 'stop_chat_stream':
+          return true;
+
+        case 'stop_conversation_chat_streams':
+          return 0;
+
+        case 'pick_chat_attachments':
+          return [
+            {
+              id: `att-img-${state.chats.nextMsgId++}`,
+              name: 'arch-diagram.png',
+              mimeType: 'image/png',
+              kind: 'image',
+              sizeBytes: 4096,
+              dataUrl:
+                'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+              textContent: null,
+              language: null,
+              lineCount: null,
+            },
+            {
+              id: `att-code-${state.chats.nextMsgId++}`,
+              name: 'main.rs',
+              mimeType: 'text/plain',
+              kind: 'code',
+              sizeBytes: 128,
+              dataUrl: null,
+              textContent: 'fn main() { println!("hi"); }',
+              language: 'rust',
+              lineCount: 1,
+            },
+            {
+              id: `att-pdf-${state.chats.nextMsgId++}`,
+              name: 'spec.pdf',
+              mimeType: 'application/pdf',
+              kind: 'pdf',
+              sizeBytes: 2048,
+              dataUrl: null,
+              textContent: 'MyAgent Phase 4 specification excerpt.',
+              language: null,
+              lineCount: 1,
+            },
+          ];
+
+        case 'parse_chat_attachment': {
+          const name = String(args.name ?? 'file.txt');
+          const mimeType = String(args.mimeType ?? 'text/plain');
+          const kind = name.endsWith('.pdf')
+            ? 'pdf'
+            : mimeType.startsWith('image/')
+              ? 'image'
+              : name.endsWith('.ts') || name.endsWith('.rs')
+                ? 'code'
+                : 'text';
+          return {
+            id: `att-web-${state.chats.nextMsgId++}`,
+            name,
+            mimeType,
+            kind,
+            sizeBytes: 512,
+            dataUrl:
+              kind === 'image' ? `data:${mimeType};base64,${String(args.base64Data ?? '')}` : null,
+            textContent: kind === 'image' ? null : 'Parsed file contents',
+            language: name.endsWith('.rs') ? 'rust' : null,
+            lineCount: kind === 'image' ? null : 1,
+          };
         }
 
         case 'set_vault_master_password': {
